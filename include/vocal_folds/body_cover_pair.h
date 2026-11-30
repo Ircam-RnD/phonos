@@ -1,13 +1,13 @@
 #pragma once
 
+#include <Eigen/Dense>
+#include <cmath>
+#include <memory>
+#include <tuple>
+
 #include "noise_generator.h"
 #include "utility/smoothing.h"
 #include "vocal_folds/body_cover_vf.h"
-
-#include <Eigen/Dense>
-#include <tuple>
-
-#include <cmath>
 
 namespace phonos {
 

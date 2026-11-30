@@ -4,8 +4,6 @@
 #include <cmath>
 #include <tuple>
 
-#include <export.h>
-
 // TODO : change integration to exact for the linear part
 namespace phonos {
 
