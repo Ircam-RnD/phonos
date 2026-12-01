@@ -76,7 +76,7 @@ private:
     auto& radiation_flow_next_ac() { return radiation_flow_buf_[!flip_]; }
 
     // LPF  (N_lpf_ <= kMaxN + 1)
-    std::array<Biquad, kMaxN + 1> lp_filters_;
+    std::array<Biquad<ftype>, kMaxN + 1> lp_filters_;
     float lpf_frequency_{10.0f};
     int N_lpf_{kMaxN + 1};
 

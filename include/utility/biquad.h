@@ -7,13 +7,14 @@ namespace phonos {
 
 enum BiquadMode { kLowPass, kHighPass, kBandPass, kNotch, kPeak, kLowShelf, kHighShelf };
 
+template<typename T>
 class Biquad {
 private:
     // Filter coefficients
-    double b0_{1}, b1_{0}, b2_{0}, a0_{1}, a1_{0}, a2_{0};
+    T b0_{1}, b1_{0}, b2_{0}, a0_{1}, a1_{0}, a2_{0};
 
     // Filter state variables
-    double x0_{0}, x1_{0}, x2_{0}, y0_{0}, y1_{0}, y2_{0};
+    T x0_{0}, x1_{0}, x2_{0}, y0_{0}, y1_{0}, y2_{0};
 
     // Filter parameters
     float sr_{44100};
@@ -23,7 +24,7 @@ private:
     BiquadMode mode{kLowPass};
 
     // Precomputed values for coefficient calculation
-    double A_, omega_, sin_omega_, cos_omega_, alpha_;
+    T A_, omega_, sin_omega_, cos_omega_, alpha_;
 
     void ComputeCoeffs()
     {
@@ -42,7 +43,7 @@ private:
         switch (mode) {
         case kLowPass:
             {
-                double one_minus_cos = 1 - cos_omega_;
+                T one_minus_cos = 1 - cos_omega_;
                 b0_ = one_minus_cos / 2;
                 b1_ = one_minus_cos;
                 b2_ = b0_;
@@ -53,7 +54,7 @@ private:
             break;
         case kHighPass:
             {
-                double one_plus_cos = 1 + cos_omega_;
+                T one_plus_cos = 1 + cos_omega_;
                 b0_ = one_plus_cos / 2;
                 b1_ = -one_plus_cos;
                 b2_ = b0_;
@@ -85,8 +86,8 @@ private:
         case kPeak:
             {
                 // Precompute A for peak filter
-                double sqrt_A = std::sqrt(std::pow(10, dB_gain_ / 20));
-                double alpha_A = alpha_ * sqrt_A;
+                T sqrt_A = std::sqrt(std::pow(10, dB_gain_ / 20));
+                T alpha_A = alpha_ * sqrt_A;
 
                 b0_ = 1 + alpha_A;
                 b1_ = -2 * cos_omega_;
@@ -99,14 +100,14 @@ private:
         case kLowShelf:
             {
                 // Precompute A for shelf filters
-                double sqrt_A = std::sqrt(std::pow(10, dB_gain_ / 20));
+                T sqrt_A = std::sqrt(std::pow(10, dB_gain_ / 20));
                 A_ = sqrt_A;
 
-                double beta = sqrt_A / Q_;
-                double a_plus_1 = A_ + 1;
-                double a_minus_1 = A_ - 1;
-                double a_minus_1_cos = a_minus_1 * cos_omega_;
-                double a_plus_1_cos = a_plus_1 * cos_omega_;
+                T beta = sqrt_A / Q_;
+                T a_plus_1 = A_ + 1;
+                T a_minus_1 = A_ - 1;
+                T a_minus_1_cos = a_minus_1 * cos_omega_;
+                T a_plus_1_cos = a_plus_1 * cos_omega_;
 
                 b0_ = A_ * (a_plus_1 - a_minus_1_cos + beta * sin_omega_);
                 b1_ = 2 * A_ * (a_minus_1 - a_plus_1_cos);
@@ -119,14 +120,14 @@ private:
         case kHighShelf:
             {
                 // Precompute A for shelf filters
-                double sqrt_A = std::sqrt(std::pow(10, dB_gain_ / 20));
+                T sqrt_A = std::sqrt(std::pow(10, dB_gain_ / 20));
                 A_ = sqrt_A;
 
-                double beta = sqrt_A / Q_;
-                double a_plus_1 = A_ + 1;
-                double a_minus_1 = A_ - 1;
-                double a_minus_1_cos = a_minus_1 * cos_omega_;
-                double a_plus_1_cos = a_plus_1 * cos_omega_;
+                T beta = sqrt_A / Q_;
+                T a_plus_1 = A_ + 1;
+                T a_minus_1 = A_ - 1;
+                T a_minus_1_cos = a_minus_1 * cos_omega_;
+                T a_plus_1_cos = a_plus_1 * cos_omega_;
 
                 b0_ = A_ * (a_plus_1 - a_minus_1_cos + beta * sin_omega_);
                 b1_ = -2 * A_ * (a_minus_1 + a_plus_1_cos);
@@ -177,21 +178,21 @@ public:
         ComputeCoeffs();
     }
 
-    void InitializeState(double initial_value)
+    void InitializeState(T initial_value)
     {
         // Initialize filter states to steady-state value
         // For a step input, steady-state output equals DC gain * input
-        double dc_gain = (b0_ + b1_ + b2_) / (a0_ + a1_ + a2_);
-        double steady_state_output = dc_gain * initial_value;
+        T dc_gain = (b0_ + b1_ + b2_) / (a0_ + a1_ + a2_);
+        T steady_state_output = dc_gain * initial_value;
 
         x0_ = x1_ = x2_ = initial_value;
         y0_ = y1_ = y2_ = steady_state_output;
     }
 
-    double Process(double input)
+    T Process(T input)
     {
         // Direct form II transposed structure for better numerical stability
-        double y0 = (b0_ * input + b1_ * x1_ + b2_ * x2_ - a1_ * y1_ - a2_ * y2_) / a0_;
+        T y0 = (b0_ * input + b1_ * x1_ + b2_ * x2_ - a1_ * y1_ - a2_ * y2_) / a0_;
 
         // Update delay line values
         x2_ = x1_;

@@ -235,13 +235,13 @@ void WebsterFDTD<ftype, kMaxN>::Process(ftype inputFlow, ftype outputFlow)
     auto& wp_now = wall_momentum_now_ac();
     auto& wp_next = wall_momentum_next_ac();
 
-    for (int i = 0; i < N - 1; ++i) {
-        dv[i] = C_top[i] * vel_now[i];
+    dv[0] = C_top[0] * vel_now[0];
+
+    for (int i = 1; i < N - 1; ++i) {
+        dv[i] = C_top[i] * vel_now[i] + C_low[i - 1] * vel_now[i - 1];
     }
-    dv[N - 1] = 0;
-    for (int i = 0; i < N - 1; ++i) {
-        dv[i + 1] += C_low[i] * vel_now[i];
-    }
+
+    dv[N - 1] = C_low[N - 2] * vel_now[N - 2];
 
     // Density update
     for (int i = 0; i < N; ++i) {
@@ -271,13 +271,15 @@ void WebsterFDTD<ftype, kMaxN>::Process(ftype inputFlow, ftype outputFlow)
     }
 
     // Wall update
+    ftype half_dt_over_wall_mass = 0.5 * dt_ / (wall_area_mass_);
     if (yielding_walls_) {
         for (int i = 0; i < N; ++i) {
-            wp_next[i] = (1 / A_walls[i]) * (B_walls[i] * wp_now[i] - kw * wdisp_now[i] +
-                                             (c02_ * ftype(0.5)) * (rho_now[i] + rho_next[i]));
-        }
-        for (int i = 0; i < N; ++i) {
-            wdisp_next[i] = wdisp_now[i] + dt_ * ftype(0.5) / wall_area_mass_ * (wp_now[i] + wp_next[i]);
+            const ftype wp =
+                1 / A_walls[i] * (B_walls[i] * wp_now[i] - kw * wdisp_now[i] + 0.5 * c02_ * (rho_now[i] + rho_next[i]));
+
+            wp_next[i] = wp;
+
+            wdisp_next[i] = wdisp_now[i] + half_dt_over_wall_mass * (wp_now[i] + wp);
         }
     }
 
@@ -330,7 +332,7 @@ void WebsterFDTD<ftype, kMaxN>::set_N_lpf(int num)
 {
     N_lpf_ = std::clamp(num, 1, kMaxN + 1);
     for (int i = 0; i < N_lpf_; ++i) {
-        lp_filters_[i] = Biquad(sr_, kLowPass, 10.0f, 0.0f, 0.7f);
+        lp_filters_[i] = Biquad<ftype>(sr_, kLowPass, 10.0f, 0.0f, 0.7f);
     }
 }
 
@@ -380,7 +382,7 @@ void WebsterFDTD<ftype, kMaxN>::initializeFilters()
 {
     N_lpf_ = N_; // one filter per direct-grid point
     for (int i = 0; i < N_lpf_; ++i) {
-        lp_filters_[i] = Biquad(sr_ / N_update_geometry_, kLowPass, lpf_frequency_, 0.0f, 0.5f);
+        lp_filters_[i] = Biquad<ftype>(sr_ / N_update_geometry_, kLowPass, lpf_frequency_, 0.0f, 0.5f);
         lp_filters_[i].InitializeState(static_cast<double>(S_target_[i]));
     }
     ComputeDiscreteGeometry();
