@@ -16,7 +16,7 @@ int main(int, char*[])
     std::string path = "voice.wav";
     float samplerate = 48000;
     float duration = 2.0;
-    float subglottal_pressure = 800;
+    float subglottal_pressure = 2000;
     std::size_t num_sample = static_cast<int>(samplerate * duration);
     phonos::Voice<phonos::BodyCoverPair<double>, double> proc(samplerate, true);
     phonos::Articulation art;
@@ -29,6 +29,7 @@ int main(int, char*[])
     proc.get_resonator()->initializeFilters();
 
     proc.set_lambda_sav(1000);
+    proc.get_vocal_folds()->set_epsilon_smooth(1e-4);
     // proc.set_contact_stiffness(15);
     // proc.set_eta_stiffness(0);
     // proc.set_noise_ratio(0.3);
