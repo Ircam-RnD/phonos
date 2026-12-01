@@ -1,16 +1,12 @@
 #pragma once
-#define LARYNX_H
+
+#include <memory>
+#include <tuple>
+#include <vector>
 
 #include "noise_generator.h"
 #include "utility/smoothing.h"
 #include "websterFDTD.h"
-
-#include <array>
-#include <cmath>
-#include <memory>
-#include <string_view>
-#include <tuple>
-#include <vector>
 
 namespace phonos {
 
