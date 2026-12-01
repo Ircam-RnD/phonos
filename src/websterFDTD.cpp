@@ -219,7 +219,6 @@ void WebsterFDTD<ftype, kMaxN>::Process(ftype inputFlow, ftype outputFlow)
     auto dSp = d_S_primal_.head(N_);
     auto Sp = S_primal_.head(N_);
 
-    auto mw = wall_area_mass_;
     auto kw = wall_area_stiffness_;
     auto wdisp_now = wall_displacement_now_ac().head(N_);
     auto wdisp_next = wall_displacement_next_ac().head(N_);
@@ -373,9 +372,6 @@ void WebsterFDTD<ftype, kMaxN>::BuildLaplaceStateSpace(Eigen::MatrixXd& matinter
                                                        Eigen::RowVectorXd& matoutTFFlow,
                                                        Eigen::RowVectorXd& matoutTFPressure) const
 {
-    // For now, this always considers radiation to be on.
-    using Cplx = std::complex<double>;
-
     const int Nx = N_;     // # pressure (Sp) states
     const int Nv = N_ - 1; // # velocity (Sd) states
 
