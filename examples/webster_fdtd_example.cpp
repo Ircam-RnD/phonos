@@ -19,7 +19,6 @@ int main(int, char*[])
     resonator.set_radiation(true);
     resonator.set_l0(17e-2);
     resonator.set_time_varying_geometry(false);
-    resonator.set_compute_powers(true);
     resonator.SetTargetGeometryFromArticulation(art);
 
     std::vector<float> samples;
@@ -35,14 +34,6 @@ int main(int, char*[])
             resonator.Process(0);
         }
         samples[i] = resonator.ReadRadiatedPressure();
-
-        if (abs(resonator.ReadPowerTotal()) > max_power_error) {
-            max_power_error = abs(resonator.ReadPowerTotal());
-        }
-
-        if (abs(resonator.ReadPowerStoredFluid()) > max_power_exchanged) {
-            max_power_exchanged = abs(resonator.ReadPowerStoredFluid());
-        }
     }
     std::cout << "Maximum relative error on power balance: " << max_power_error / max_power_exchanged << std::endl;
     // Write an example wav file

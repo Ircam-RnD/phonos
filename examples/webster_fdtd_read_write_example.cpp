@@ -35,18 +35,15 @@ int main(int argc, char const* argv[])
     storage.readAttribute("l0", l0);
 
     // Flags
-    bool yielding_walls, radiation, compute_powers, store_spatial_distributions;
+    bool yielding_walls, radiation;
     storage.readAttribute("yieldingWalls", yielding_walls);
     storage.readAttribute("radiation", radiation);
-    storage.readAttribute("computePowers", compute_powers);
-    storage.readAttribute("storeSpatialDistributions", store_spatial_distributions);
 
     // Initialize model
     phonos::WebsterFDTD<double, 300> proc(sr);
     proc.set_l0(l0);
     proc.set_yielding_walls(yielding_walls);
     proc.set_radiation(radiation);
-    proc.set_compute_powers(compute_powers);
     proc.set_time_varying_geometry(false);
 
     // Set geometry
@@ -87,30 +84,6 @@ int main(int argc, char const* argv[])
     radiated_pressure = Vector::Zero(N_samples);
     input_pressure = Vector::Zero(N_samples);
 
-    Matrix density_distribution, velocity_distribution;
-    if (store_spatial_distributions) {
-        density_distribution = Matrix::Zero(proc.get_N(), N_samples);
-        velocity_distribution = Matrix::Zero(proc.get_N() - 1, N_samples);
-    }
-
-    Vector P_stored_fluid, P_stored_fluid_kinetic, P_stored_fluid_potential;
-    Vector P_stored_walls;
-    Vector P_stored_radiation;
-    Vector P_diss_walls, P_diss_radiation;
-    Vector P_in;
-    Vector P_tot;
-    if (compute_powers) {
-        P_stored_fluid = Vector::Zero(N_samples);
-        P_stored_fluid_kinetic = Vector::Zero(N_samples);
-        P_stored_fluid_potential = Vector::Zero(N_samples);
-        P_stored_walls = Vector::Zero(N_samples);
-        P_stored_radiation = Vector::Zero(N_samples);
-        P_diss_walls = Vector::Zero(N_samples);
-        P_diss_radiation = Vector::Zero(N_samples);
-        P_in = Vector::Zero(N_samples);
-        P_tot = Vector::Zero(N_samples);
-    }
-
     /*
         3. Run the simulation
     */
@@ -120,22 +93,6 @@ int main(int argc, char const* argv[])
         proc.Process(Qin[i]);
         radiated_pressure(i) = proc.ReadRadiatedPressure();
         input_pressure(i) = proc.ReadInputPressure();
-
-        if (store_spatial_distributions) {
-            density_distribution.col(i) = proc.ReadCurrentDensityDistribution();
-            velocity_distribution.col(i) = proc.ReadCurrentVelocityDistribution();
-        }
-        if (compute_powers) {
-            P_stored_fluid(i) = proc.ReadPowerStoredFluid();
-            P_stored_fluid_kinetic(i) = proc.ReadPowerStoredFluidKinetic();
-            P_stored_fluid_potential(i) = proc.ReadPowerStoredFluidPotential();
-            P_stored_walls(i) = proc.ReadPowerStoredWalls();
-            P_stored_radiation(i) = proc.ReadPowerStoredRadiation();
-            P_diss_walls(i) = proc.ReadPowerDissipatedWalls();
-            P_diss_radiation(i) = proc.ReadPowerDissipatedRadiation();
-            P_in(i) = proc.ReadPowerExchanged();
-            P_tot(i) = proc.ReadPowerTotal();
-        }
     }
 
     /*
@@ -146,21 +103,6 @@ int main(int argc, char const* argv[])
 
     storage.writeVector("radiatedPressure", radiated_pressure);
     storage.writeVector("inputPressure", input_pressure);
-    if (store_spatial_distributions) {
-        storage.writeMatrix("densityDistribution", density_distribution);
-        storage.writeMatrix("velocityDistribution", velocity_distribution);
-    }
-    if (compute_powers) {
-        storage.writeVector("PStoredFluid", P_stored_fluid);
-        storage.writeVector("PStoredFluidKinetic", P_stored_fluid_kinetic);
-        storage.writeVector("PStoredFluidPotential", P_stored_fluid_potential);
-        storage.writeVector("PStoredWalls", P_stored_walls);
-        storage.writeVector("PStoredRadiation", P_stored_radiation);
-        storage.writeVector("PDissWalls", P_diss_walls);
-        storage.writeVector("PDissRadiation", P_diss_radiation);
-        storage.writeVector("PExchanged", P_in);
-        storage.writeVector("Ptot", P_tot);
-    }
 
     auto t2 = std::chrono::high_resolution_clock::now();
     auto elapsed_time = std::chrono::duration<double>(t2 - t1).count();

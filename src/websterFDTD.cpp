@@ -1,5 +1,7 @@
 #include "websterFDTD.h"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 
 namespace phonos {
@@ -11,7 +13,7 @@ WebsterFDTD<ftype, kMaxN>::WebsterFDTD(ftype sampleRate, ftype length, Articulat
     DspSetup(sampleRate, art);
 }
 
-// DspSetup – no heap allocation; all arrays are fixed-size
+// DspSetup – no heap allocation; all arrays are pre-allocated at construction with fixed size
 template<typename ftype, int kMaxN>
 void WebsterFDTD<ftype, kMaxN>::DspSetup(ftype sampleRate, Articulation* art)
 {
@@ -25,69 +27,62 @@ void WebsterFDTD<ftype, kMaxN>::DspSetup(ftype sampleRate, Articulation* art)
 
     vel_coeff_ = c02_ / rho0_ / h_ * dt_;
     // Spatial grids (write only into active segment)
-    x_dual_.setZero();
-    x_primal_.head(N_) = Eigen::Array<ftype, -1, 1>::LinSpaced(N_, 0, l0_);
-    x_dual_.head(N_ - 1) = 0.5 * (x_primal_.segment(0, N_ - 1) + x_primal_.segment(1, N_ - 1));
+    std::fill(x_dual_.begin(), x_dual_.end(), ftype(0));
+    for (int i = 0; i < N_; ++i) {
+        // N_ points linearly spaced from 0 to l0_ (inclusive); N_ >= 2 is guaranteed by SetNStability
+        x_primal_[i] = l0_ * static_cast<ftype>(i) / static_cast<ftype>(N_ - 1);
+    }
+    for (int i = 0; i < N_ - 1; ++i) {
+        x_dual_[i] = ftype(0.5) * (x_primal_[i] + x_primal_[i + 1]);
+    }
 
     // Sections
-    S_target_.setZero();
-    S_direct_.setZero();
-    S_primal_.setZero();
-    S_direct_last_.setZero();
-    S_primal_last_.setZero();
-    d_S_primal_.setZero();
-    gamma_primal_.setZero();
+    std::fill(S_target_.begin(), S_target_.end(), ftype(0));
+    std::fill(S_direct_.begin(), S_direct_.end(), ftype(0));
+    std::fill(S_primal_.begin(), S_primal_.end(), ftype(0));
+    std::fill(S_direct_last_.begin(), S_direct_last_.end(), ftype(0));
+    std::fill(S_primal_last_.begin(), S_primal_last_.end(), ftype(0));
+    std::fill(d_S_primal_.begin(), d_S_primal_.end(), ftype(0));
+    std::fill(gamma_primal_.begin(), gamma_primal_.end(), ftype(0));
     if (art) {
         SetTargetGeometryFromArticulation(*art, true);
     } else {
-        S_target_.head(N_).setOnes();
-        S_direct_.head(N_) = S_target_.head(N_);
-        S_direct_last_.head(N_) = S_direct_.head(N_);
+        std::fill_n(S_target_.begin(), N_, ftype(1));
+        std::copy_n(S_target_.begin(), N_, S_direct_.begin());
+        std::copy_n(S_direct_.begin(), N_, S_direct_last_.begin());
         ComputeDiscreteGeometry();
     }
-    S_primal_last_.head(N_) = S_primal_.head(N_);
+    std::copy_n(S_primal_.begin(), N_, S_primal_last_.begin());
 
     // Radiation
     UpdateRadiationParameters();
 
     // Intermediary arrays reset
-    d_plus_v_.setZero();
-    intermediary_.setZero();
-    A_.setZero();
-    B_.setZero();
-    C_top_.setZero();
-    C_low_.setZero();
-    D_.setZero();
-    E_.setZero();
-    A_walls_.setZero();
-    B_walls_.setZero();
+    std::fill(d_plus_v_.begin(), d_plus_v_.end(), ftype(0));
+    std::fill(intermediary_.begin(), intermediary_.end(), ftype(0));
+    std::fill(A_.begin(), A_.end(), ftype(0));
+    std::fill(B_.begin(), B_.end(), ftype(0));
+    std::fill(C_top_.begin(), C_top_.end(), ftype(0));
+    std::fill(C_low_.begin(), C_low_.end(), ftype(0));
+    std::fill(D_.begin(), D_.end(), ftype(0));
+    std::fill(E_.begin(), E_.end(), ftype(0));
+    std::fill(A_walls_.begin(), A_walls_.end(), ftype(0));
+    std::fill(B_walls_.begin(), B_walls_.end(), ftype(0));
 
     // State reset
     flip_ = false;
-    rho_now_ac().setZero();
-    rho_next_ac().setZero();
-    vel_now_ac().setZero();
-    vel_next_ac().setZero();
-    wall_momentum_now_ac().setZero();
-    wall_momentum_next_ac().setZero();
-    wall_displacement_now_ac().setZero();
-    wall_displacement_next_ac().setZero();
-    radiation_flow_now_ac() = 0;
-    radiation_flow_next_ac() = 0;
+    for (int k = 0; k < 2; ++k) {
+        std::fill(rho_buf_[k].begin(), rho_buf_[k].end(), ftype(0));
+        std::fill(vel_buf_[k].begin(), vel_buf_[k].end(), ftype(0));
+        std::fill(wall_momentum_buf_[k].begin(), wall_momentum_buf_[k].end(), ftype(0));
+        std::fill(wall_displacement_buf_[k].begin(), wall_displacement_buf_[k].end(), ftype(0));
+        radiation_flow_buf_[k] = 0;
+    }
 
     UpdateCoefficients();
 
     // LFPs
     initializeFilters();
-
-    // Energy resets
-    for (int i = 0; i < 2; i++) {
-        kinetic_energy_fluid_[i] = 0;
-        potential_energy_fluid_[i] = 0;
-        kinetic_energy_walls_[i] = 0;
-        potential_energy_walls_[i] = 0;
-        kinetic_energy_radiation_[i] = 0;
-    }
 }
 
 template<typename ftype, int kMaxN>
@@ -111,7 +106,7 @@ void WebsterFDTD<ftype, kMaxN>::SetTargetGeometryFromArticulation(Articulation a
 {
     articulation.getAreas(x_primal_.data(), S_target_.data(), N_);
     if (!time_varying_geometry_ or force_direct) {
-        S_direct_.head(N_) = S_target_.head(N_);
+        CopyTargetToDirect();
         ComputeDiscreteGeometry();
         UpdateRadiationParameters();
         UpdateCoefficients();
@@ -121,9 +116,9 @@ void WebsterFDTD<ftype, kMaxN>::SetTargetGeometryFromArticulation(Articulation a
 template<typename ftype, int kMaxN>
 void WebsterFDTD<ftype, kMaxN>::SetConstantSection(ftype section)
 {
-    S_target_.head(N_).setConstant(section);
+    std::fill_n(S_target_.begin(), N_, section);
     if (!time_varying_geometry_) {
-        S_direct_.head(N_) = S_target_.head(N_);
+        CopyTargetToDirect();
         ComputeDiscreteGeometry();
         UpdateRadiationParameters();
         UpdateCoefficients();
@@ -133,20 +128,26 @@ void WebsterFDTD<ftype, kMaxN>::SetConstantSection(ftype section)
 template<typename ftype, int kMaxN>
 void WebsterFDTD<ftype, kMaxN>::ComputeDiscreteGeometry()
 {
-    S_dual_.head(N_ - 1) = 0.5 * (S_direct_.head(N_ - 1) + S_direct_.segment(1, N_ - 1));
-    S_primal_(0) = S_direct_(0);
+    for (int i = 0; i < N_ - 1; ++i) {
+        S_dual_[i] = ftype(0.5) * (S_direct_[i] + S_direct_[i + 1]);
+    }
+    S_primal_[0] = S_direct_[0];
     // The following is to ensure stability while keeping direct control of the
     // geometry of the primal grid at the boundaries
-    if (S_primal_(0) < 0.5 * S_dual_(0)) {
-        S_dual_(0) = 2 * S_primal_(0);
+    if (S_primal_[0] < ftype(0.5) * S_dual_[0]) {
+        S_dual_[0] = 2 * S_primal_[0];
     }
-    S_primal_(N_ - 1) = S_direct_(N_ - 1);
-    if (S_primal_(N_ - 1) < 0.5 * S_dual_(N_ - 2)) {
-        S_dual_(N_ - 2) = 2 * S_primal_(N_ - 1);
+    S_primal_[N_ - 1] = S_direct_[N_ - 1];
+    if (S_primal_[N_ - 1] < ftype(0.5) * S_dual_[N_ - 2]) {
+        S_dual_[N_ - 2] = 2 * S_primal_[N_ - 1];
     }
-    S_primal_.segment(1, N_ - 2) = 0.5 * (S_dual_.head(N_ - 2) + S_dual_.segment(1, N_ - 2));
-    gamma_primal_.head(N_) =
-        2 * S_primal_.head(N_).sqrt() * static_cast<ftype>(std::sqrt(M_PI)); // Assume circular shape
+    for (int i = 1; i < N_ - 1; ++i) {
+        S_primal_[i] = ftype(0.5) * (S_dual_[i - 1] + S_dual_[i]);
+    }
+    const ftype sqrt_pi = static_cast<ftype>(std::sqrt(M_PI));
+    for (int i = 0; i < N_; ++i) {
+        gamma_primal_[i] = 2 * std::sqrt(S_primal_[i]) * sqrt_pi; // Assume circular shape
+    }
 }
 
 template<typename ftype, int kMaxN>
@@ -162,120 +163,124 @@ void WebsterFDTD<ftype, kMaxN>::UpdateRadiationParameters()
 template<typename ftype, int kMaxN>
 void WebsterFDTD<ftype, kMaxN>::UpdateCoefficients()
 {
-    auto Sp = S_primal_.head(N_);
-    auto Sd = S_dual_.head(N_ - 1);
-    auto gamma = gamma_primal_.head(N_);
+    const auto& Sp = S_primal_;
+    const auto& Sd = S_dual_;
+    const auto& gamma = gamma_primal_;
     auto mw = wall_area_mass_;
     auto rw = wall_area_damping_;
     auto kw = wall_area_stiffness_;
 
     ftype rhoc2 = rho0_ * c02_;
 
-    A_.head(N_) = 1 / dt_;
+    for (int i = 0; i < N_; ++i) {
+        A_[i] = 1 / dt_;
+    }
 
     if (yielding_walls_) {
-        intermediary_.head(N_) = 2 / dt_ + rw / mw + kw / (2 * mw) * dt_;
-        A_.head(N_) += gamma * rhoc2 / (2 * mw * Sp * intermediary_.head(N_));
+        for (int i = 0; i < N_; ++i) {
+            intermediary_[i] = 2 / dt_ + rw / mw + kw / (2 * mw) * dt_;
+            A_[i] += gamma[i] * rhoc2 / (2 * mw * Sp[i] * intermediary_[i]);
 
-        D_.head(N_) = -2 * rho0_ * gamma / (dt_ * mw * intermediary_.head(N_) * Sp);
-        E_.head(N_) = rho0_ * gamma * kw / (intermediary_.head(N_) * Sp * mw);
+            D_[i] = -2 * rho0_ * gamma[i] / (dt_ * mw * intermediary_[i] * Sp[i]);
+            E_[i] = rho0_ * gamma[i] * kw / (intermediary_[i] * Sp[i] * mw);
 
-        A_walls_.head(N_) = intermediary_.head(N_) * 0.5;
-        B_walls_.head(N_) = 2 / dt_ - A_walls_.head(N_);
+            A_walls_[i] = intermediary_[i] * ftype(0.5);
+            B_walls_[i] = 2 / dt_ - A_walls_[i];
+        }
     }
 
     if (radiation_) {
-        A_(N_ - 1) += rhoc2 / (Sp(N_ - 1) * h_) * (1 / (2 * R_rad_) + dt_ / (4 * L_rad_));
+        A_[N_ - 1] += rhoc2 / (Sp[N_ - 1] * h_) * (1 / (2 * R_rad_) + dt_ / (4 * L_rad_));
     }
 
-    B_.head(N_) = 2 / dt_ - A_.head(N_);
-    C_top_.head(N_ - 1) = -1 / Sp.head(N_ - 1) * rho0_ / h_ * Sd;
-    C_low_.head(N_ - 1) = 1 / Sp.tail(N_ - 1) * rho0_ / h_ * Sd;
+    for (int i = 0; i < N_; ++i) {
+        B_[i] = 2 / dt_ - A_[i];
+    }
+    for (int i = 0; i < N_ - 1; ++i) {
+        C_top_[i] = -1 / Sp[i] * rho0_ / h_ * Sd[i];
+        C_low_[i] = 1 / Sp[i + 1] * rho0_ / h_ * Sd[i];
+    }
 
-    F_ = -rho0_ / (h_ * Sp(N_ - 1)); // lips boundary
-    G_ = rho0_ / (h_ * Sp(0));       // Glottis boudary
+    F_ = -rho0_ / (h_ * Sp[N_ - 1]); // lips boundary
+    G_ = rho0_ / (h_ * Sp[0]);       // Glottis boudary
 }
 
 template<typename ftype, int kMaxN>
 void WebsterFDTD<ftype, kMaxN>::Process(ftype inputFlow, ftype outputFlow)
 {
+    const int N = N_;
 
-    // These views should not have any cost
-    auto rho_now = rho_now_ac().head(N_);
-    auto rho_next = rho_next_ac().head(N_);
-    auto vel_now = vel_now_ac().head(N_ - 1);
-    auto vel_next = vel_next_ac().head(N_ - 1);
+    // References to the current ping-pong buffers (only the first N / N-1 entries are used)
+    auto& rho_now = rho_now_ac();
+    auto& rho_next = rho_next_ac();
+    auto& vel_now = vel_now_ac();
+    auto& vel_next = vel_next_ac();
 
-    auto A = A_.head(N_);
-    auto B = B_.head(N_);
-    auto C_top = C_top_.head(N_ - 1);
-    auto C_low = C_low_.head(N_ - 1);
-    auto D = D_.head(N_);
-    auto E = E_.head(N_);
-    auto A_walls = A_walls_.head(N_);
-    auto B_walls = B_walls_.head(N_);
+    const auto& A = A_;
+    const auto& B = B_;
+    const auto& C_top = C_top_;
+    const auto& C_low = C_low_;
+    const auto& D = D_;
+    const auto& E = E_;
+    const auto& A_walls = A_walls_;
+    const auto& B_walls = B_walls_;
 
-    auto dv = d_plus_v_.head(N_);
-    auto dSp = d_S_primal_.head(N_);
-    auto Sp = S_primal_.head(N_);
+    auto& dv = d_plus_v_;
+    const auto& dSp = d_S_primal_;
+    const auto& Sp = S_primal_;
 
-    auto kw = wall_area_stiffness_;
-    auto wdisp_now = wall_displacement_now_ac().head(N_);
-    auto wdisp_next = wall_displacement_next_ac().head(N_);
-    auto wp_now = wall_momentum_now_ac().head(N_);
-    auto wp_next = wall_momentum_next_ac().head(N_);
+    const auto kw = wall_area_stiffness_;
+    auto& wdisp_now = wall_displacement_now_ac();
+    auto& wdisp_next = wall_displacement_next_ac();
+    auto& wp_now = wall_momentum_now_ac();
+    auto& wp_next = wall_momentum_next_ac();
 
-    dv.head(N_ - 1) = C_top * vel_now;
-    dv(N_ - 1) = 0;
-    dv.tail(N_ - 1) += C_low * vel_now;
+    for (int i = 0; i < N - 1; ++i) {
+        dv[i] = C_top[i] * vel_now[i];
+    }
+    dv[N - 1] = 0;
+    for (int i = 0; i < N - 1; ++i) {
+        dv[i + 1] += C_low[i] * vel_now[i];
+    }
 
-    if (yielding_walls_) {
-
+    // Density update
+    for (int i = 0; i < N; ++i) {
+        ftype acc = B[i] * rho_now[i] + dv[i];
+        if (yielding_walls_) {
+            acc += D[i] * wp_now[i] + E[i] * wdisp_now[i];
+        }
         if (pumped_flow_) {
-            rho_next = (1 / A) * (B * rho_now + dv + D * wp_now + E * wdisp_now - rho0_ * (dSp / Sp));
-        } else {
-            rho_next = (1 / A) * (B * rho_now + dv + D * wp_now + E * wdisp_now);
+            acc -= rho0_ * (dSp[i] / Sp[i]);
         }
+        rho_next[i] = (1 / A[i]) * acc;
+    }
 
-        rho_next(0) += G_ * inputFlow / A(0);
-        if (radiation_) {
-            rho_next(N_ - 1) += F_ * radiation_flow_now_ac() / A(N_ - 1);
-            rho_next(N_ - 1) += F_ * outputFlow / A(N_ - 1);
-            radiation_flow_next_ac() =
-                radiation_flow_now_ac() + dt_ * c02_ / L_rad_ * ftype(0.5) * (rho_next(N_ - 1) + rho_now(N_ - 1));
-        } else {
-            rho_next(N_ - 1) += F_ * outputFlow / A(N_ - 1);
-        }
-
-        vel_next = vel_now - vel_coeff_ * (rho_next.tail(N_ - 1) - rho_next.head(N_ - 1));
-
-        wp_next = (1 / A_walls) * (B_walls * wp_now - kw * wdisp_now + (c02_ * ftype(0.5)) * (rho_now + rho_next));
-
-        wdisp_next = wdisp_now + dt_ * ftype(0.5) / wall_area_mass_ * (wp_now + wp_next);
-
+    rho_next[0] += G_ * inputFlow / A[0];
+    if (radiation_) {
+        rho_next[N - 1] += F_ * radiation_flow_now_ac() / A[N - 1];
+        rho_next[N - 1] += F_ * outputFlow / A[N - 1];
+        radiation_flow_next_ac() =
+            radiation_flow_now_ac() + dt_ * c02_ / L_rad_ * ftype(0.5) * (rho_next[N - 1] + rho_now[N - 1]);
     } else {
-        if (pumped_flow_) {
-            rho_next = (1 / A) * (B * rho_now + dv - rho0_ * (1 / Sp * dSp));
-        } else {
-            rho_next = (1 / A) * (B * rho_now + dv);
-        }
-
-        rho_next(0) += G_ * inputFlow / A(0);
-        if (radiation_) {
-            rho_next(N_ - 1) += F_ * radiation_flow_now_ac() / A(N_ - 1);
-            rho_next(N_ - 1) += F_ * outputFlow / A(N_ - 1);
-            radiation_flow_next_ac() =
-                radiation_flow_now_ac() + dt_ * c02_ / L_rad_ * ftype(0.5) * (rho_next(N_ - 1) + rho_now(N_ - 1));
-        } else {
-            rho_next(N_ - 1) += F_ * outputFlow / A(N_ - 1);
-        }
-
-        vel_next = vel_now - vel_coeff_ * (rho_next.tail(N_ - 1) - rho_next.head(N_ - 1));
+        rho_next[N - 1] += F_ * outputFlow / A[N - 1];
     }
 
-    if (compute_powers_) {
-        ComputePowers(inputFlow, outputFlow);
+    // Velocity update
+    for (int i = 0; i < N - 1; ++i) {
+        vel_next[i] = vel_now[i] - vel_coeff_ * (rho_next[i + 1] - rho_next[i]);
     }
+
+    // Wall update
+    if (yielding_walls_) {
+        for (int i = 0; i < N; ++i) {
+            wp_next[i] = (1 / A_walls[i]) * (B_walls[i] * wp_now[i] - kw * wdisp_now[i] +
+                                             (c02_ * ftype(0.5)) * (rho_now[i] + rho_next[i]));
+        }
+        for (int i = 0; i < N; ++i) {
+            wdisp_next[i] = wdisp_now[i] + dt_ * ftype(0.5) / wall_area_mass_ * (wp_now[i] + wp_next[i]);
+        }
+    }
+
     // Swap buffers to advance state
     flip_ = !flip_;
 
@@ -292,9 +297,12 @@ void WebsterFDTD<ftype, kMaxN>::Process(ftype inputFlow, ftype outputFlow)
             UpdateCoefficients();
 
             if (N_update_geometry_ == 1) {
-                S_direct_last_.head(N_) = S_direct_.head(N_);
-                S_primal_last_.head(N_) = S_primal_.head(N_);
-                d_S_primal_.head(N_) = (S_primal_.head(N_) - S_primal_last_.head(N_)) / dt_;
+                std::copy_n(S_direct_.begin(), N_, S_direct_last_.begin());
+                // d_S_primal_ uses the previous primal sections, then they are refreshed
+                for (int i = 0; i < N_; ++i) {
+                    d_S_primal_[i] = (S_primal_[i] - S_primal_last_[i]) / dt_;
+                }
+                std::copy_n(S_primal_.begin(), N_, S_primal_last_.begin());
             }
             update_counter_geometry_ = 0;
         }
@@ -304,260 +312,17 @@ void WebsterFDTD<ftype, kMaxN>::Process(ftype inputFlow, ftype outputFlow)
 template<typename ftype, int kMaxN>
 std::tuple<ftype, ftype> WebsterFDTD<ftype, kMaxN>::GetIOLinearDependencyCoefficients()
 {
+    const auto& rho_now = rho_now_ac();
+    const auto& vel_now = vel_now_ac();
+    const auto& wp_now = wall_momentum_now_ac();
+    const auto& wdisp_now = wall_displacement_now_ac();
+
+    ftype inner = B_[0] * rho_now[0] - S_dual_[0] / S_primal_[0] * rho0_ / h_ * vel_now[0] + D_[0] * wp_now[0] +
+                  E_[0] * wdisp_now[0];
     if (pumped_flow_) {
-        return {c02_ * ftype(0.5) *
-                    (rho_now_ac()(0) +
-                     (1 / A_(0)) * (B_(0) * rho_now_ac()(0) - S_dual_(0) / S_primal_(0) * rho0_ / h_ * vel_now_ac()(0) +
-                                    D_(0) * wall_momentum_now_ac()(0) + E_(0) * wall_displacement_now_ac()(0) -
-                                    rho0_ * (d_S_primal_(0) / S_primal_(0)))),
-                ftype(0.5) * c02_ * (1 / A_(0)) * G_};
-    } else {
-        return {c02_ * ftype(0.5) *
-                    (rho_now_ac()(0) +
-                     (1 / A_(0)) * (B_(0) * rho_now_ac()(0) - S_dual_(0) / S_primal_(0) * rho0_ / h_ * vel_now_ac()(0) +
-                                    D_(0) * wall_momentum_now_ac()(0) + E_(0) * wall_displacement_now_ac()(0))),
-                ftype(0.5) * c02_ * (1 / A_(0)) * G_};
+        inner -= rho0_ * (d_S_primal_[0] / S_primal_[0]);
     }
-}
-
-template<typename ftype, int kMaxN>
-void WebsterFDTD<ftype, kMaxN>::ComputePowers(ftype inputFlow, ftype outputFlow)
-{
-    kinetic_energy_fluid_[!flip_] = 0.125 * h_ * rho0_ *
-                                    ((vel_next_ac() + vel_now_ac()) * S_dual_ * (vel_next_ac() + vel_now_ac()) -
-                                     (vel_next_ac() - vel_now_ac()) * S_dual_ * (vel_next_ac() - vel_now_ac()))
-                                        .sum();
-    potential_energy_fluid_[!flip_] = 0.5 * h_ * c02_ / rho0_ * (rho_next_ac() * S_primal_ * rho_next_ac()).sum();
-    kinetic_energy_walls_[!flip_] =
-        0.5 * h_ * (gamma_primal_ / wall_area_mass_ * wall_momentum_next_ac() * wall_momentum_next_ac()).sum();
-    potential_energy_walls_[!flip_] =
-        0.5 * h_ *
-        (gamma_primal_ * wall_area_stiffness_ * wall_displacement_next_ac() * wall_displacement_next_ac()).sum();
-
-    P_stored_fluid_kinetic_ = (kinetic_energy_fluid_[!flip_] - kinetic_energy_fluid_[flip_]) / dt_;
-    P_stored_fluid_potential_ = (potential_energy_fluid_[!flip_] - potential_energy_fluid_[flip_]) / dt_;
-    P_stored_fluid_ = P_stored_fluid_kinetic_ + P_stored_fluid_potential_;
-    P_stored_walls_ = (kinetic_energy_walls_[!flip_] - kinetic_energy_walls_[flip_] + potential_energy_walls_[!flip_] -
-                       potential_energy_walls_[flip_]) /
-                      dt_;
-
-    P_diss_walls_ = 0.25 * h_ *
-                    (gamma_primal_ * wall_area_damping_ * (wall_momentum_next_ac() + wall_momentum_now_ac()) /
-                     wall_area_mass_ * (wall_momentum_next_ac() + wall_momentum_now_ac()) / wall_area_mass_)
-                        .sum();
-
-    P_in_ = -0.5 * c02_ * (rho_now_ac()(0) + rho_next_ac()(0)) * inputFlow;
-    if (radiation_) {
-        kinetic_energy_radiation_[!flip_] = 0.5 * L_rad_ * (radiation_flow_next_ac() * radiation_flow_next_ac());
-        P_stored_radiation_ = (kinetic_energy_radiation_[!flip_] - kinetic_energy_radiation_[flip_]) / dt_;
-        P_diss_radiation_ = c02_ * c02_ / R_rad_ * 0.25 * (rho_next_ac()(N_ - 1) + rho_now_ac()(N_ - 1)) *
-                            (rho_next_ac()(N_ - 1) + rho_now_ac()(N_ - 1));
-    } else {
-        kinetic_energy_radiation_[!flip_] = 0;
-        P_stored_radiation_ = 0;
-        P_diss_radiation_ = 0;
-
-        P_in_ += 0.5 * c02_ * (rho_now_ac()(N_ - 1) + rho_next_ac()(N_ - 1)) * outputFlow;
-    }
-
-    P_stored_tot_ = P_stored_fluid_ + P_stored_walls_ + P_stored_radiation_;
-    P_diss_tot_ = P_diss_walls_ + P_diss_radiation_;
-    P_tot_ = P_in_ + P_diss_tot_ + P_stored_tot_;
-}
-
-template<typename ftype, int kMaxN>
-void WebsterFDTD<ftype, kMaxN>::BuildLaplaceStateSpace(Eigen::MatrixXd& matinternal,
-                                                       Eigen::VectorXd& Sxu,
-                                                       Eigen::RowVectorXd& matoutZ,
-                                                       Eigen::RowVectorXd& matoutTFFlow,
-                                                       Eigen::RowVectorXd& matoutTFPressure) const
-{
-    const int Nx = N_;     // # pressure (Sp) states
-    const int Nv = N_ - 1; // # velocity (Sd) states
-
-    Eigen::ArrayXd Sp = S_primal_.head(Nx).template cast<double>();
-    Eigen::ArrayXd Sd = S_dual_.head(Nv).template cast<double>();
-    const double h = static_cast<double>(h_);
-    const double rho0 = static_cast<double>(rho0_);
-    const double c0 = static_cast<double>(c0_);
-    const double Lrad = static_cast<double>(L_rad_);
-    const double Rrad = static_cast<double>(R_rad_);
-
-    // Finite-difference matrix (same as Dplus/Dmin in the Python version)
-    Eigen::MatrixXd Dplus = Eigen::MatrixXd::Zero(Nx, Nv);
-    for (int i = 0; i < Nv; ++i) {
-        Dplus(i, i) += 1.0 / h;
-        Dplus(i + 1, i) += -1.0 / h;
-    }
-    Eigen::MatrixXd Dmin = -Dplus.transpose();                       // Nv x Nx
-    Eigen::MatrixXd S0 = -Dmin * Sp.inverse().matrix().asDiagonal(); // Nv x Nx
-
-    Eigen::ArrayXd Gl = Eigen::ArrayXd::Zero(Nx);
-    Gl(Nx - 1) = 1.0; // outlet
-    Eigen::ArrayXd Gg = Eigen::ArrayXd::Zero(Nx);
-    Gg(0) = 1.0; // glottis
-
-    auto fillCommonTF = [&](Eigen::RowVectorXd& mTF, int total) {
-        mTF = Eigen::RowVectorXd::Zero(total);
-        mTF(Nv + Nx - 1) = rho0 / (Rrad * h * Sp(Nx - 1)); // resistive branch
-        mTF(total - 1) = 1.0 / Lrad;                       // inductive branch
-    };
-
-    if (yielding_walls_) {
-        // Layout: [Nv | Nx | Nx | Nx | 1]
-        const int total = Nv + 3 * Nx + 1;
-        Eigen::ArrayXd perim = gamma_primal_.head(Nx).template cast<double>();
-        const double mw = static_cast<double>(wall_area_mass_);
-        const double kw = static_cast<double>(wall_area_stiffness_);
-        const double bw = static_cast<double>(wall_area_damping_);
-
-        Eigen::ArrayXd Hdiag(total);
-        Hdiag.segment(0, Nv) = h * Sd * rho0;
-        Hdiag.segment(Nv, Nx) = h * Sp * (c0 * c0) / rho0;
-        Hdiag.segment(Nv + Nx, Nx) = h * perim / mw;
-        Hdiag.segment(Nv + 2 * Nx, Nx) = h * perim * kw;
-        Hdiag(total - 1) = Lrad;
-
-        Eigen::ArrayXd SRrad = -(rho0 * rho0) / (h * Rrad) * (Gl / Sp.square());
-        Eigen::ArrayXd SLrad = -rho0 / Lrad * (Gl / Sp);
-        Eigen::ArrayXd SRw = -bw / perim;
-        Eigen::ArrayXd S0w = -1.0 / perim;
-        Eigen::ArrayXd Sfw = -rho0 / Sp;
-
-        Eigen::MatrixXd Sxx = Eigen::MatrixXd::Zero(total, total);
-        Sxx.block(0, Nv, Nv, Nx) = S0;
-        Sxx.block(Nv, 0, Nx, Nv) = -S0.transpose();
-        Sxx.block(Nv, Nv, Nx, Nx) = SRrad.matrix().asDiagonal();
-        Sxx.block(Nv, Nv + Nx, Nx, Nx) = Sfw.matrix().asDiagonal();
-        Sxx.block(Nv, Nv + 3 * Nx, Nx, 1) = SLrad.matrix();
-        Sxx.block(Nv + Nx, Nv, Nx, Nx) = (-Sfw.matrix()).asDiagonal();
-        Sxx.block(Nv + Nx, Nv + Nx, Nx, Nx) = SRw.matrix().asDiagonal();
-        Sxx.block(Nv + Nx, Nv + 2 * Nx, Nx, Nx) = S0w.matrix().asDiagonal();
-        Sxx.block(Nv + 2 * Nx, Nv + Nx, Nx, Nx) = (-S0w.matrix()).asDiagonal();
-        Sxx.block(total - 1, Nv, 1, Nx) = -SLrad.matrix().transpose();
-        Sxx /= h;
-
-        Eigen::ArrayXd SxuArr = Eigen::ArrayXd::Zero(total);
-        SxuArr.segment(Nv, Nx) = rho0 / Sp * Gg;
-        SxuArr /= h;
-
-        matinternal = (Sxx * Hdiag.matrix().asDiagonal());
-        Sxu = SxuArr.matrix();
-        matoutZ = (SxuArr.matrix().transpose() * Hdiag.matrix().asDiagonal());
-
-        Eigen::RowVectorXd mTF;
-        fillCommonTF(mTF, total);
-        matoutTFFlow = (mTF * Hdiag.matrix().asDiagonal());
-
-        matoutTFPressure.resize(total);
-        matoutTFPressure.setZero();
-        matoutTFPressure(Nv + Nx - 1) = rho0_ / (Sp[Nx - 1] * h) * Hdiag(Nv + Nx - 1);
-    } else {
-        // Layout: [Nv | Nx | 1]
-        const int total = Nv + Nx + 1;
-
-        Eigen::ArrayXd Hdiag(total);
-        Hdiag.segment(0, Nv) = h * Sd * rho0;
-        Hdiag.segment(Nv, Nx) = h * Sp * (c0 * c0) / rho0;
-        Hdiag(total - 1) = Lrad;
-
-        Eigen::ArrayXd S1 = -(rho0 * rho0) / (h * Rrad) * (Gl / Sp.square());
-        Eigen::ArrayXd S2 = -rho0 / Lrad * (Gl / Sp);
-
-        Eigen::MatrixXd Sxx = Eigen::MatrixXd::Zero(total, total);
-        Sxx.block(0, Nv, Nv, Nx) = S0;
-        Sxx.block(Nv, 0, Nx, Nv) = -S0.transpose();
-        Sxx.block(Nv, Nv, Nx, Nx) = S1.matrix().asDiagonal();
-        Sxx.block(Nv, Nv + Nx, Nx, 1) = S2.matrix();
-        Sxx.block(total - 1, Nv, 1, Nx) = -S2.matrix().transpose();
-        Sxx /= h;
-
-        Eigen::ArrayXd SxuArr = Eigen::ArrayXd::Zero(total);
-        SxuArr.segment(Nv, Nx) = rho0 / Sp * Gg;
-        SxuArr /= h;
-
-        matinternal = (Sxx * Hdiag.matrix().asDiagonal());
-        Sxu = SxuArr.matrix();
-        matoutZ = (SxuArr.matrix().transpose() * Hdiag.matrix().asDiagonal());
-
-        Eigen::RowVectorXd mTF;
-        fillCommonTF(mTF, total);
-        matoutTFFlow = (mTF * Hdiag.matrix().asDiagonal());
-
-        matoutTFPressure.resize(total);
-        matoutTFPressure.setZero();
-        matoutTFPressure(Nv + Nx - 1) = rho0_ / (Sp[Nx - 1] * h) * Hdiag(Nv + Nx - 1);
-    }
-}
-
-template<typename ftype, int kMaxN>
-WebsterFDTD<ftype, kMaxN>::PolesResidues WebsterFDTD<ftype, kMaxN>::ComputePolesResidues()
-{
-    Eigen::MatrixXd matinternal;
-    Eigen::VectorXd Sxu;
-    Eigen::RowVectorXd matoutZ, matoutTFFlow, matOutTFPressure;
-    BuildLaplaceStateSpace(matinternal, Sxu, matoutZ, matoutTFFlow, matOutTFPressure);
-
-    Eigen::EigenSolver<Eigen::MatrixXd> es(matinternal);
-    Eigen::VectorXcd poles = es.eigenvalues();
-    Eigen::MatrixXcd V = es.eigenvectors();
-    Eigen::MatrixXcd Vinv = V.inverse();
-
-    Eigen::VectorXcd impedance_residues = (matoutZ * V).transpose().array() * (Vinv * Sxu).array();
-    Eigen::VectorXcd tranfer_function_flow_residues = (matoutTFFlow * V).transpose().array() * (Vinv * Sxu).array();
-    Eigen::VectorXcd tranfer_function_pressure_residues =
-        (matOutTFPressure * V).transpose().array() * (Vinv * Sxu).array();
-
-    PolesResidues out;
-    out.poles.resize(poles.size());
-    Eigen::VectorXcd::Map(&out.poles[0], poles.size()) = poles;
-
-    out.impedanceResidues.resize(impedance_residues.size());
-    Eigen::VectorXcd::Map(&out.impedanceResidues[0], impedance_residues.size()) = impedance_residues;
-
-    out.tranferFunctionFlowResidues.resize(tranfer_function_flow_residues.size());
-    Eigen::VectorXcd::Map(&out.tranferFunctionFlowResidues[0], tranfer_function_flow_residues.size()) =
-        tranfer_function_flow_residues;
-
-    out.tranferFunctionPressureResidues.resize(tranfer_function_pressure_residues.size());
-    Eigen::VectorXcd::Map(&out.tranferFunctionPressureResidues[0], tranfer_function_pressure_residues.size()) =
-        tranfer_function_pressure_residues;
-    return out;
-}
-
-template<typename ftype, int kMaxN>
-std::vector<typename WebsterFDTD<ftype, kMaxN>::FrequencyResponse> WebsterFDTD<ftype, kMaxN>::ComputeFrequencyResponse(
-    const std::vector<double>& frequenciesHz)
-{
-    PolesResidues poles_residues = ComputePolesResidues();
-
-    const int n_poles = static_cast<int>(poles_residues.poles.size());
-
-    std::vector<FrequencyResponse> out;
-    out.reserve(frequenciesHz.size());
-
-    for (double freq: frequenciesHz) {
-        const std::complex<double> s(0.0, 2.0 * M_PI * freq);
-
-        std::complex<double> Z(0.0, 0.0);
-        std::complex<double> TFflow(0.0, 0.0);
-        std::complex<double> TFpressure(0.0, 0.0);
-
-        for (int i = 0; i < n_poles; ++i) {
-            const std::complex<double> denom = s - poles_residues.poles.at(i);
-            Z += poles_residues.impedanceResidues.at(i) / denom;
-            TFflow += poles_residues.tranferFunctionFlowResidues.at(i) / denom;
-            TFpressure += poles_residues.tranferFunctionPressureResidues.at(i) / denom;
-        }
-
-        FrequencyResponse resp;
-        resp.impedance = Z;
-        resp.transferFunctionFlow = TFflow;
-        resp.transferFunctionPressure = TFpressure;
-        out.push_back(resp);
-    }
-
-    return out;
+    return {c02_ * ftype(0.5) * (rho_now[0] + (1 / A_[0]) * inner), ftype(0.5) * c02_ * (1 / A_[0]) * G_};
 }
 
 template<typename ftype, int kMaxN>

@@ -35,20 +35,15 @@ int main(int argc, char const* argv[])
     Eigen::VectorXd Q_chirp = Eigen::VectorXd::Zero(N_samples);
     storage.readVector("Qchirp", Q_chirp);
 
-    // General flag
-    bool compute_powers;
-    storage.readAttribute("computePowers", compute_powers);
-
     // ------------- Resonator settings --------------- //
     // length
     float l0;
     storage.readAttribute("l0", l0);
 
     // Flags
-    bool yielding_walls, radiation, store_spatial_distributions_vt;
+    bool yielding_walls, radiation;
     storage.readAttribute("yieldingWalls", yielding_walls);
     storage.readAttribute("radiation", radiation);
-    storage.readAttribute("storeSpatialDistributionsVT", store_spatial_distributions_vt);
 
     // ------------- Larynx settings ----------------- //
     // Mucle activations
@@ -86,7 +81,6 @@ int main(int argc, char const* argv[])
     proc.get_resonator()->set_l0(l0);
     proc.get_resonator()->set_yielding_walls(yielding_walls);
     proc.get_resonator()->set_radiation(radiation);
-    proc.get_resonator()->set_compute_powers(compute_powers);
     proc.get_resonator()->set_time_varying_geometry(false);
 
     // Larynx parameters
@@ -153,13 +147,6 @@ int main(int argc, char const* argv[])
     radiated_pressure = Vector::Zero(N_samples);
     input_pressure = Vector::Zero(N_samples);
 
-    // Resonator
-    Matrix density_distribution, velocity_distribution;
-    if (store_spatial_distributions_vt) {
-        density_distribution = Matrix::Zero(proc.get_resonator()->get_N(), N_samples);
-        velocity_distribution = Matrix::Zero(proc.get_resonator()->get_N() - 1, N_samples);
-    }
-
     // Larynx
     Matrix folds_displacement, effective_openings;
     Vector pressure_drop, glottal_flow, epsilon_sav;
@@ -176,26 +163,6 @@ int main(int argc, char const* argv[])
     if (store_epsilon_sav) {
         epsilon_sav = Vector::Zero(N_samples);
     }
-
-    // Powers (only for resonator)
-    Vector P_stored_fluid, P_stored_fluid_kinetic, P_stored_fluid_potential;
-    Vector P_stored_walls;
-    Vector P_stored_radiation;
-    Vector P_diss_walls, P_diss_radiation;
-    Vector P_in;
-    Vector P_tot;
-    if (compute_powers) {
-        P_stored_fluid = Vector::Zero(N_samples);
-        P_stored_fluid_kinetic = Vector::Zero(N_samples);
-        P_stored_fluid_potential = Vector::Zero(N_samples);
-        P_stored_walls = Vector::Zero(N_samples);
-        P_stored_radiation = Vector::Zero(N_samples);
-        P_diss_walls = Vector::Zero(N_samples);
-        P_diss_radiation = Vector::Zero(N_samples);
-        P_in = Vector::Zero(N_samples);
-        P_tot = Vector::Zero(N_samples);
-    }
-
     /*
         3. Run the simulation
     */
@@ -206,15 +173,10 @@ int main(int argc, char const* argv[])
         radiated_pressure(i) = proc.ReadRadiatedPressure();
         input_pressure(i) = proc.get_resonator()->ReadInputPressure();
 
-        if (store_spatial_distributions_vt) {
-            density_distribution.col(i) = proc.get_resonator()->ReadCurrentDensityDistribution();
-            velocity_distribution.col(i) = proc.get_resonator()->ReadCurrentVelocityDistribution();
-        }
-
-        if (store_larynx_state) {
-            folds_displacement.col(i) = proc.ReadFoldsDisplacement();
-            effective_openings.col(i) = proc.ReadEffectiveOpenings();
-        }
+        // if (store_larynx_state) {
+        //     folds_displacement.col(i) = proc.ReadFoldsDisplacement();
+        //     effective_openings.col(i) = proc.ReadEffectiveOpenings();
+        // }
         if (store_pressure_drop) {
             pressure_drop(i) = proc.ReadPressureDrop();
         }
@@ -223,18 +185,6 @@ int main(int argc, char const* argv[])
         }
         if (store_epsilon_sav) {
             epsilon_sav(i) = proc.ReadEpsilonSav();
-        }
-
-        if (compute_powers) {
-            P_stored_fluid(i) = proc.get_resonator()->ReadPowerStoredFluid();
-            P_stored_fluid_kinetic(i) = proc.get_resonator()->ReadPowerStoredFluidKinetic();
-            P_stored_fluid_potential(i) = proc.get_resonator()->ReadPowerStoredFluidPotential();
-            P_stored_walls(i) = proc.get_resonator()->ReadPowerStoredWalls();
-            P_stored_radiation(i) = proc.get_resonator()->ReadPowerStoredRadiation();
-            P_diss_walls(i) = proc.get_resonator()->ReadPowerDissipatedWalls();
-            P_diss_radiation(i) = proc.get_resonator()->ReadPowerDissipatedRadiation();
-            P_in(i) = proc.get_resonator()->ReadPowerExchanged();
-            P_tot(i) = proc.get_resonator()->ReadPowerTotal();
         }
     }
 
@@ -246,11 +196,6 @@ int main(int argc, char const* argv[])
 
     storage.writeVector("radiatedPressure", radiated_pressure);
     storage.writeVector("inputPressure", input_pressure);
-
-    if (store_spatial_distributions_vt) {
-        storage.writeMatrix("densityDistribution", density_distribution);
-        storage.writeMatrix("velocityDistribution", velocity_distribution);
-    }
 
     if (store_larynx_state) {
         storage.writeMatrix("foldsDisplacement", folds_displacement);
@@ -264,18 +209,6 @@ int main(int argc, char const* argv[])
     }
     if (store_epsilon_sav) {
         storage.writeVector("epsilonSav", epsilon_sav);
-    }
-
-    if (compute_powers) {
-        storage.writeVector("PStoredFluid", P_stored_fluid);
-        storage.writeVector("PStoredFluidKinetic", P_stored_fluid_kinetic);
-        storage.writeVector("PStoredFluidPotential", P_stored_fluid_potential);
-        storage.writeVector("PStoredWalls", P_stored_walls);
-        storage.writeVector("PStoredRadiation", P_stored_radiation);
-        storage.writeVector("PDissWalls", P_diss_walls);
-        storage.writeVector("PDissRadiation", P_diss_radiation);
-        storage.writeVector("PExchanged", P_in);
-        storage.writeVector("Ptot", P_tot);
     }
 
     auto t2 = std::chrono::high_resolution_clock::now();

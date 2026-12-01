@@ -1,41 +1,33 @@
 #pragma once
 
 #include <articulation.h>
-#include <iostream>
 #include <utility/biquad.h>
 
-#include <Eigen/Dense>
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <iostream>
+#include <stdexcept>
+#include <tuple>
+#include <vector>
 
 namespace phonos {
 
 // Maximum number of discretization elements supported is kMaxN.
-// All arrays are pre-allocated to this size to avoid dynamic allocation
+// All arrays are pre-allocated to this size (at construction) to avoid dynamic allocation
 // during real-time processing and to make DspSetup / Process safe to
 // call from different threads without heap-reallocation races.
 
 template<typename ftype, int kMaxN = 50>
 class WebsterFDTD {
 public:
-    struct FrequencyResponse {
-        std::complex<double> impedance;
-        std::complex<double> transferFunctionFlow;
-        std::complex<double> transferFunctionPressure;
-    };
-    struct PolesResidues {
-        std::vector<std::complex<double>> poles;
-        std::vector<std::complex<double>> impedanceResidues;
-        std::vector<std::complex<double>> tranferFunctionFlowResidues;
-        std::vector<std::complex<double>> tranferFunctionPressureResidues;
-    };
+    // Fixed-capacity arrays. Only the first N_ (or N_ - 1) elements are active.
+    using ArrayN = std::vector<ftype>;   // capacity kMaxN
+    using ArrayNm1 = std::vector<ftype>; // capacity kMaxN - 1
 
 private:
-    // Size N+1  →  kMaxN + 1
-    // using ArrayN = Eigen::Array<ftype, kMaxN + 1, 1>;
-    // Size N    →  kMaxN
-    using ArrayN = Eigen::Array<ftype, kMaxN, 1>;
-    // Size N-1  →  kMaxN - 1
-    using ArrayNm1 = Eigen::Array<ftype, kMaxN - 1, 1>;
+    static ArrayN Zeros(std::size_t n) { return ArrayN(n, ftype(0)); }
 
     // Physical parameters
     ftype c0_{340}, rho0_{1.2}, l0_{17e-2}, c02_{0.0};                               // Acoustic
@@ -50,25 +42,27 @@ private:
     int N_update_geometry_{1};
     int update_counter_geometry_{0};
     // Articulation
-    ArrayN S_direct_, S_target_, S_direct_last_;
-    ArrayNm1 S_dual_;
-    ArrayN S_primal_, S_primal_last_, d_S_primal_;
-    ArrayN gamma_primal_; // Circumference
+    // S_target_ has kMaxN + 1 entries: the geometry setters may write N_ + 1 values.
+    ArrayN S_direct_ = Zeros(kMaxN), S_direct_last_ = Zeros(kMaxN);
+    ArrayN S_target_ = Zeros(kMaxN + 1);
+    ArrayNm1 S_dual_ = Zeros(kMaxN - 1);
+    ArrayN S_primal_ = Zeros(kMaxN), S_primal_last_ = Zeros(kMaxN), d_S_primal_ = Zeros(kMaxN);
+    ArrayN gamma_primal_ = Zeros(kMaxN); // Circumference
 
     // Discretization parameters
     ftype dt_{0}, sr_{0}, h_{0};
-    ArrayNm1 x_dual_;
-    ArrayN x_primal_;
+    ArrayNm1 x_dual_ = Zeros(kMaxN - 1);
+    ArrayN x_primal_ = Zeros(kMaxN);
     int N_{0}; // Active number of elements; always <= kMaxN
 
     // State variables, ping-pong buffer
     bool flip_ = false;
 
-    ArrayN rho_buf_[2];               // Acoustic density
-    ArrayNm1 vel_buf_[2];             // Acoustic velocity
-    ArrayN wall_momentum_buf_[2];     // Per-area wall momentum
-    ArrayN wall_displacement_buf_[2]; // Wall radial displacement
-    ftype radiation_flow_buf_[2];     // Radiation flow
+    ArrayN rho_buf_[2] = {Zeros(kMaxN), Zeros(kMaxN)};               // Acoustic density
+    ArrayNm1 vel_buf_[2] = {Zeros(kMaxN - 1), Zeros(kMaxN - 1)};     // Acoustic velocity
+    ArrayN wall_momentum_buf_[2] = {Zeros(kMaxN), Zeros(kMaxN)};     // Per-area wall momentum
+    ArrayN wall_displacement_buf_[2] = {Zeros(kMaxN), Zeros(kMaxN)}; // Wall radial displacement
+    ftype radiation_flow_buf_[2] = {0, 0};                           // Radiation flow
     // accessors
     auto& rho_now_ac() { return rho_buf_[flip_]; }
     auto& rho_next_ac() { return rho_buf_[!flip_]; }
@@ -87,11 +81,12 @@ private:
     int N_lpf_{kMaxN + 1};
 
     // FDTD coefficient arrays
-    ArrayN intermediary_;
-    ArrayN d_plus_v_, A_, B_, D_, E_, A_walls_, B_walls_;
+    ArrayN intermediary_ = Zeros(kMaxN);
+    ArrayN d_plus_v_ = Zeros(kMaxN), A_ = Zeros(kMaxN), B_ = Zeros(kMaxN), D_ = Zeros(kMaxN), E_ = Zeros(kMaxN),
+           A_walls_ = Zeros(kMaxN), B_walls_ = Zeros(kMaxN);
     ftype F_, G_;
     ftype vel_coeff_;
-    ArrayNm1 C_top_, C_low_;
+    ArrayNm1 C_top_ = Zeros(kMaxN - 1), C_low_ = Zeros(kMaxN - 1);
 
     // Private helpers
     void SetNStability();
@@ -102,24 +97,8 @@ private:
     void filterSdirectTarget();
     void set_N_lpf(int num);
 
-    // Power variables
-    ftype kinetic_energy_fluid_[2], potential_energy_fluid_[2], kinetic_energy_walls_[2], potential_energy_walls_[2],
-        kinetic_energy_radiation_[2];
-    ftype P_diss_walls_, P_diss_radiation_, P_diss_tot_;
-    ftype P_in_;
-    ftype P_stored_fluid_, P_stored_fluid_kinetic_, P_stored_fluid_potential_;
-    ftype P_stored_walls_, P_stored_walls_kinetic_, P_stored_walls_potential_;
-    ftype P_stored_radiation_, P_stored_tot_;
-    ftype P_tot_;
-
-    bool compute_powers_{false};
-    void ComputePowers(ftype inputFlow, ftype outputFlow);
-
-    void BuildLaplaceStateSpace(Eigen::MatrixXd& matinternal,
-                                Eigen::VectorXd& Sxu,
-                                Eigen::RowVectorXd& matoutZ,
-                                Eigen::RowVectorXd& matoutTFFlow,
-                                Eigen::RowVectorXd& matoutTFPressure) const;
+    // Copies the first N_ target sections to the direct sections
+    void CopyTargetToDirect() { std::copy_n(S_target_.begin(), N_, S_direct_.begin()); }
 
 public:
     WebsterFDTD(ftype sampleRate, ftype length = ftype(17e-2), Articulation* art = nullptr);
@@ -139,7 +118,7 @@ public:
 
         // Input grid spacing in index units: output point i sits at
         // position t = i * (size - 1) / N_ on the input index axis.
-        for (std::size_t i = 0; i <= N_; ++i) {
+        for (std::size_t i = 0; i <= static_cast<std::size_t>(N_); ++i) {
             ftype const t = static_cast<ftype>(i) * static_cast<ftype>(size - 1) / static_cast<ftype>(N_);
 
             std::size_t index = static_cast<std::size_t>(t);
@@ -152,12 +131,12 @@ public:
                 (1 - frac) * static_cast<ftype>(in[index]) + frac * static_cast<ftype>(in[index + 1]);
         }
 
-        for (std::size_t i = 0; i <= N_; ++i) {
+        for (std::size_t i = 0; i <= static_cast<std::size_t>(N_); ++i) {
             S_target_[i] = std::max(static_cast<ftype>(1e-8), interpolated_area[i]);
         }
 
         if (!time_varying_geometry_) {
-            S_direct_.head(N_) = S_target_.head(N_);
+            CopyTargetToDirect();
             ComputeDiscreteGeometry();
             UpdateRadiationParameters();
             UpdateCoefficients();
@@ -173,7 +152,7 @@ public:
             S_target_[i] = static_cast<ftype>(std::max(float(1e-8), float(in[i])));
         }
         if (!time_varying_geometry_) {
-            S_direct_.head(N_) = S_target_.head(N_);
+            CopyTargetToDirect();
             ComputeDiscreteGeometry();
             UpdateRadiationParameters();
             UpdateCoefficients();
@@ -194,26 +173,30 @@ public:
     std::tuple<ftype, ftype> GetIOLinearDependencyCoefficients();
 
     // Listeners
-    inline ftype ReadInputPressure() { return c02_ * (rho_now_ac()(0) + rho_next_ac()(0)) * 0.5; }
-    inline ftype ReadRadiatedPressure() { return c02_ * (rho_now_ac()(N_ - 1) + rho_next_ac()(N_ - 1)) * 0.5; }
+    inline ftype ReadInputPressure() { return c02_ * (rho_now_ac()[0] + rho_next_ac()[0]) * ftype(0.5); }
+    inline ftype ReadRadiatedPressure() { return c02_ * (rho_now_ac()[N_ - 1] + rho_next_ac()[N_ - 1]) * ftype(0.5); }
 
-    inline ArrayN ReadCurrentDensityDistribution() { return (rho_now_ac() + rho_next_ac()) / 2; }
-    inline ArrayNm1 ReadCurrentVelocityDistribution() { return (vel_now_ac() + vel_next_ac()) / 2; }
-
-    // Power monitoring (only if compute_powers_ = True)
-    inline ftype ReadPowerTotal() { return (compute_powers_) ? P_tot_ : NAN; }
-    inline ftype ReadPowerStoredFluid() { return (compute_powers_) ? P_stored_fluid_ : NAN; }
-    inline ftype ReadPowerStoredFluidKinetic() { return (compute_powers_) ? P_stored_fluid_kinetic_ : NAN; }
-    inline ftype ReadPowerStoredFluidPotential() { return (compute_powers_) ? P_stored_fluid_potential_ : NAN; }
-    inline ftype ReadPowerStoredWalls() { return (compute_powers_) ? P_stored_walls_ : NAN; }
-    inline ftype ReadPowerStoredRadiation() { return (compute_powers_) ? P_stored_radiation_ : NAN; }
-    inline ftype ReadPowerDissipatedWalls() { return (compute_powers_) ? P_diss_walls_ : NAN; }
-    inline ftype ReadPowerDissipatedRadiation() { return (compute_powers_) ? P_diss_radiation_ : NAN; }
-    inline ftype ReadPowerExchanged() { return (compute_powers_) ? P_in_ : NAN; }
-
-    // Frequency response estimation
-    PolesResidues ComputePolesResidues();
-    std::vector<FrequencyResponse> ComputeFrequencyResponse(const std::vector<double>& frequenciesHz);
+    // The returned vectors have kMaxN (resp. kMaxN - 1) entries, only the first N_ (resp. N_ - 1) are meaningful.
+    inline ArrayN ReadCurrentDensityDistribution()
+    {
+        ArrayN out(kMaxN);
+        const auto& now = rho_now_ac();
+        const auto& next = rho_next_ac();
+        for (int i = 0; i < kMaxN; ++i) {
+            out[i] = (now[i] + next[i]) / 2;
+        }
+        return out;
+    }
+    inline ArrayNm1 ReadCurrentVelocityDistribution()
+    {
+        ArrayNm1 out(kMaxN - 1);
+        const auto& now = vel_now_ac();
+        const auto& next = vel_next_ac();
+        for (int i = 0; i < kMaxN - 1; ++i) {
+            out[i] = (now[i] + next[i]) / 2;
+        }
+        return out;
+    }
 
     // Getters
     inline std::size_t get_N() { return static_cast<std::size_t>(N_); }
@@ -226,9 +209,9 @@ public:
 
     void getTargetGeometry(ftype* out, const size_t N)
     {
-        if (N == N_) {
+        if (N == static_cast<size_t>(N_)) {
             for (size_t i = 0; i < N; ++i) {
-                out[i] = S_target_(i);
+                out[i] = S_target_[i];
             }
         }
     }
@@ -280,7 +263,6 @@ public:
         UpdateRadiationParameters();
         UpdateCoefficients();
     }
-    void set_compute_powers(const bool compute_powers) { compute_powers_ = compute_powers; }
     void initializeFilters(); //.Can be used to force geometry before begining a simulation with varying geometry
 };
 

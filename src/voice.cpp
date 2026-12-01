@@ -1,10 +1,44 @@
 #include "voice.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <iostream>
+#include <vector>
+
 namespace phonos {
+
+namespace {
+// Sets every element of a flat container (std::vector / std::array) to zero
+template<typename V>
+void ZeroVec(V& v)
+{
+    std::fill(v.begin(), v.end(), typename V::value_type(0));
+}
+// Sets every element of a container of flat containers to zero
+template<typename M>
+void ZeroMat(M& m)
+{
+    for (auto& row: m) {
+        ZeroVec(row);
+    }
+}
+template<typename V>
+typename V::value_type Dot(const V& a, const V& b)
+{
+    typename V::value_type sum = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+}
+} // namespace
+
 template<VFPairModel vf_pair, typename ftype>
 Voice<vf_pair, ftype>::Voice(ftype samplerate, bool yielding_walls)
 {
+    constexpr int N = vf_pair::get_N();
+
     sr_ = samplerate;
     dt_ = 1 / sr_;
 
@@ -16,17 +50,36 @@ Voice<vf_pair, ftype>::Voice(ftype samplerate, bool yielding_walls)
 
     A0_inv_ = dt_;
 
-    p_.setZero();
-    q_.setZero();
-    r_.setZero();
-    Psub_centered_.setZero();
-    Psub_.setZero();
+    // Allocate all N-sized work vectors once, here, so Process() never has to
+    p_ = std::vector<std::vector<ftype>>(2, std::vector<ftype>(N, ftype(0)));
+    q_ = std::vector<std::vector<ftype>>(2, std::vector<ftype>(N, ftype(0)));
+    Psub_centered_.assign(2, ftype(0));
+    Psub_.assign(2, ftype(0));
+    r_.assign(2, ftype(0));
 
-    g_sav_.setZero();
-    Fnl_.setZero();
+    g_sav_.assign(N, ftype(0));
+    Fnl_.assign(N, ftype(0));
+    Minv_p_.assign(N, ftype(0));
+    KOp_result_.assign(N, ftype(0));
+    ROp_result_.assign(N, ftype(0));
+    rhs_.assign(N, ftype(0));
+    qmid_.assign(N, ftype(0));
+    effective_surfaces_Psub_.assign(N, ftype(0));
+    effective_surfaces_Psup_.assign(N, ftype(0));
+    C1_feedback_.assign(N, ftype(0));
 
-    kinetic_energy_.setZero();
-    potential_energy_.setZero();
+    u_woodburry_ = std::vector<std::vector<ftype>>(2, std::vector<ftype>(N, ftype(0)));
+    v_woodburry_ = std::vector<std::vector<ftype>>(2, std::vector<ftype>(N, ftype(0)));
+    woodburry_inv_ = std::vector<std::vector<ftype>>(2, std::vector<ftype>(2, ftype(0)));
+
+    ZeroMat(p_);
+    ZeroMat(q_);
+    ZeroVec(r_);
+    ZeroVec(Psub_centered_);
+    ZeroVec(Psub_);
+
+    ZeroVec(g_sav_);
+    ZeroVec(Fnl_);
 };
 
 template<VFPairModel vf_pair, typename ftype>
@@ -38,52 +91,65 @@ void Voice<vf_pair, ftype>::DspSetup(ftype samplerate, Articulation* art)
 
     A0_inv_ = dt_;
 
-    p_.setZero();
-    q_.setZero();
-    r_.setZero();
-    Psub_centered_.setZero();
-    Psub_.setZero();
+    ZeroMat(p_);
+    ZeroMat(q_);
+    ZeroVec(r_);
+    ZeroVec(Psub_centered_);
+    ZeroVec(Psub_);
     Psup_ = 0;
 
     a_resonator_ = b_resonator_ = C0_feedback_ = 0;
     sub_glottal_flow = sup_glottal_flow = 0;
-
-    kinetic_energy_.setZero();
-    potential_energy_.setZero();
 }
 
 template<VFPairModel vf_pair, typename ftype>
 void Voice<vf_pair, ftype>::ComputeNonlinearDissipationCoefficient()
 {
-    mean_flow_ = vfs_->ComputeFlow(Psub_(idx_now_), Psup_);
-    Rk_ = mean_flow_ / (Psub_(idx_now_) - Psup_ + std::copysign(1e-14, Psub_(idx_now_) - Psup_));
+    mean_flow_ = vfs_->ComputeFlow(Psub_[idx_now_], Psup_);
+    Rk_ = mean_flow_ / (Psub_[idx_now_] - Psup_ + std::copysign(1e-14, Psub_[idx_now_] - Psup_));
 }
 
 template<VFPairModel vf_pair, typename ftype>
 void Voice<vf_pair, ftype>::ComputeSavVector()
 {
-    Enl_ = vfs_->Enl(q_(idx_next_, Eigen::placeholders::all));
-    vfs_->Fnl(q_(idx_next_, Eigen::placeholders::all), Fnl_);
-    g_sav_ = Fnl_ / (sqrt(2 * Enl_) + 1e-14);
+    constexpr int N = vf_pair::get_N();
+    const auto& q_next = q_[idx_next_];
+    const auto& q_now = q_[idx_now_];
+
+    Enl_ = vfs_->Enl(q_next);
+    vfs_->Fnl(q_next, Fnl_);
+    const ftype inv_norm = 1 / (std::sqrt(2 * Enl_) + ftype(1e-14));
+    for (int i = 0; i < N; ++i) {
+        g_sav_[i] = Fnl_[i] * inv_norm;
+    }
 
     if (control_term_) {
-        qmid_ = 0.5 * (q_(idx_next_, Eigen::placeholders::all) + q_(idx_now_, Eigen::placeholders::all));
+        for (int i = 0; i < N; ++i) {
+            qmid_[i] = ftype(0.5) * (q_next[i] + q_now[i]);
+        }
         Enl_ = vfs_->Enl(qmid_, true);
 
-        epsilon_sav_ = r_(idx_now_) - sqrt(2 * Enl_);
-        g_sav_ = g_sav_ - (lambda_sav_ * epsilon_sav_ *
-                           (p_(idx_now_, Eigen::placeholders::all).array() > 0)
-                               .select(Eigen::Array<ftype, 1, vf_pair::get_N()>::Ones(),
-                                       -Eigen::Array<ftype, 1, vf_pair::get_N()>::Ones()) /
-                           ((vfs_->MinvOp(p_(idx_now_, Eigen::placeholders::all))).template lpNorm<1>() + 1e-14))
-                              .matrix()
-                              .transpose();
+        epsilon_sav_ = r_[idx_now_] - std::sqrt(2 * Enl_);
+
+        const auto minv_p = vfs_->MinvOp(p_[idx_now_]);
+        ftype l1_norm = 0;
+        for (int i = 0; i < N; ++i) {
+            l1_norm += std::abs(minv_p[i]);
+        }
+
+        const auto& p_now = p_[idx_now_];
+        for (int i = 0; i < N; ++i) {
+            const ftype sign = (p_now[i] > 0) ? ftype(1) : ftype(-1);
+            g_sav_[i] -= lambda_sav_ * epsilon_sav_ * sign / (l1_norm + ftype(1e-14));
+        }
     }
 }
 
 template<VFPairModel vf_pair, typename ftype>
 void Voice<vf_pair, ftype>::Process(ftype Pin, ftype Q_chirp)
 {
+    constexpr int N = vf_pair::get_N();
+
     // auto mass_matrix_inv_left = mass_matrix_inv_.diagonal().head(3).asDiagonal();
     // auto mass_matrix_inv_right = mass_matrix_inv_.diagonal().tail(3).asDiagonal();
 
@@ -108,14 +174,21 @@ void Voice<vf_pair, ftype>::Process(ftype Pin, ftype Q_chirp)
     idx_now_ = idx_next_;
     idx_next_ = (idx_now_ + 1) % 2;
 
-    Psub_centered_(idx_next_) = Pin;                                                 // P^{n+1}
-    Psub_(idx_next_) = (Psub_centered_(idx_next_) + Psub_centered_(idx_now_)) * 0.5; // P^{n+1/2}
+    auto& p_now = p_[idx_now_];
+    auto& p_next = p_[idx_next_];
+    auto& q_now = q_[idx_now_];
+    auto& q_next = q_[idx_next_];
+
+    Psub_centered_[idx_next_] = Pin;                                                        // P^{n+1}
+    Psub_[idx_next_] = (Psub_centered_[idx_next_] + Psub_centered_[idx_now_]) * ftype(0.5); // P^{n+1/2}
     // Step 1: q_ update
-    Minv_p_ = vfs_->MinvOp(p_(idx_now_, Eigen::placeholders::all));
-    q_(idx_next_, Eigen::placeholders::all) = q_(idx_now_, Eigen::placeholders::all).transpose() + dt_ * Minv_p_;
+    Minv_p_ = vfs_->MinvOp(p_now);
+    for (int i = 0; i < N; ++i) {
+        q_next[i] = q_now[i] + dt_ * Minv_p_[i];
+    }
 
     // Step 2: Rk_ and g_sav_ explicit computation
-    vfs_->FillIntermediary(q_(idx_next_, Eigen::placeholders::all));
+    vfs_->FillIntermediary(q_next);
     vfs_->EffectiveAreas(effective_surfaces_Psub_, effective_surfaces_Psup_);
     ComputeNonlinearDissipationCoefficient();
     ComputeSavVector();
@@ -123,36 +196,66 @@ void Voice<vf_pair, ftype>::Process(ftype Pin, ftype Q_chirp)
     // Step 3: get resonator_ feedback coefficients
     std::tie(a_resonator_, b_resonator_) = resonator_->GetIOLinearDependencyCoefficients();
 
-    C0_feedback_ = 1 / (Rk_ + 1 / b_resonator_) *
-                   (a_resonator_ / b_resonator_ + Rk_ * Psub_(idx_next_) +
-                    0.5 * effective_surfaces_Psub_.dot(vfs_->MinvOp(p_(idx_now_, Eigen::placeholders::all))));
-    C1_feedback_ = 1 / (Rk_ + 1 / b_resonator_) * 0.5 * vfs_->MinvOp(effective_surfaces_Psup_);
+    const ftype inv_coupling = 1 / (Rk_ + 1 / b_resonator_);
+    C0_feedback_ = inv_coupling * (a_resonator_ / b_resonator_ + Rk_ * Psub_[idx_next_] +
+                                   ftype(0.5) * Dot(effective_surfaces_Psub_, Minv_p_));
+    const auto minv_Psup = vfs_->MinvOp(effective_surfaces_Psup_);
+    for (int i = 0; i < N; ++i) {
+        C1_feedback_[i] = inv_coupling * ftype(0.5) * minv_Psup[i];
+    }
 
     // Step 4: solve for pnext using Woodburry
-    vfs_->KOp(q_(idx_next_, Eigen::placeholders::all), KOp_result_);
+    vfs_->KOp(q_next, KOp_result_);
     vfs_->ROp(Minv_p_, ROp_result_);
-    rhs_ = -KOp_result_ + 1 / dt_ * p_(idx_now_, Eigen::placeholders::all).transpose() - ROp_result_ -
-           dt_ / 4 * g_sav_ * (g_sav_.transpose() * Minv_p_) - g_sav_ * r_[idx_now_] -
-           effective_surfaces_Psub_ * Psub_(idx_next_) - effective_surfaces_Psup_ * C0_feedback_;
+    ftype g_dot_Minv_p = Dot(g_sav_, Minv_p_);
+    for (int i = 0; i < N; ++i) {
+        rhs_[i] = -KOp_result_[i] + 1 / dt_ * p_now[i] - ROp_result_[i] - dt_ / 4 * g_sav_[i] * g_dot_Minv_p -
+                  g_sav_[i] * r_[idx_now_] - effective_surfaces_Psub_[i] * Psub_[idx_next_] -
+                  effective_surfaces_Psup_[i] * C0_feedback_;
+    }
 
-    u_woodburry_.col(0) = dt_ / 4 * g_sav_;
-    u_woodburry_.col(1) = effective_surfaces_Psup_;
+    // U = [dt/4 * g, S_sup] (N x 2, stored as two columns), V = [Minv g ; C1^T] (2 x N, stored as two rows)
+    const auto minv_g = vfs_->MinvOp(g_sav_);
+    for (int i = 0; i < N; ++i) {
+        u_woodburry_[0][i] = dt_ / 4 * g_sav_[i];
+        u_woodburry_[1][i] = effective_surfaces_Psup_[i];
+        v_woodburry_[0][i] = minv_g[i];
+        v_woodburry_[1][i] = C1_feedback_[i];
+    }
 
-    v_woodburry_.row(0) = vfs_->MinvOp(g_sav_);
-    v_woodburry_.row(1) = C1_feedback_.transpose();
-    woodburry_inv_ = (Eigen::Matrix<ftype, 2, 2>::Identity() + v_woodburry_ * A0_inv_ * u_woodburry_).inverse();
+    // (I + V * A0_inv * U)^{-1}, explicit 2 x 2 inverse
+    ftype m[2][2];
+    for (int a = 0; a < 2; ++a) {
+        for (int b = 0; b < 2; ++b) {
+            m[a][b] = (a == b ? ftype(1) : ftype(0)) + A0_inv_ * Dot(v_woodburry_[a], u_woodburry_[b]);
+        }
+    }
+    const ftype inv_det = 1 / (m[0][0] * m[1][1] - m[0][1] * m[1][0]);
+    woodburry_inv_[0][0] = m[1][1] * inv_det;
+    woodburry_inv_[0][1] = -m[0][1] * inv_det;
+    woodburry_inv_[1][0] = -m[1][0] * inv_det;
+    woodburry_inv_[1][1] = m[0][0] * inv_det;
 
-    p_(idx_next_, Eigen::placeholders::all) =
-        A0_inv_ * rhs_ - A0_inv_ * A0_inv_ * u_woodburry_ * woodburry_inv_ * (v_woodburry_ * rhs_);
+    // p_next = A0_inv * rhs - A0_inv^2 * U * inv * (V * rhs)
+    const ftype w0 = Dot(v_woodburry_[0], rhs_);
+    const ftype w1 = Dot(v_woodburry_[1], rhs_);
+    const ftype z0 = woodburry_inv_[0][0] * w0 + woodburry_inv_[0][1] * w1;
+    const ftype z1 = woodburry_inv_[1][0] * w0 + woodburry_inv_[1][1] * w1;
+    for (int i = 0; i < N; ++i) {
+        p_next[i] = A0_inv_ * rhs_[i] - A0_inv_ * A0_inv_ * (u_woodburry_[0][i] * z0 + u_woodburry_[1][i] * z1);
+    }
 
     // Step 5: r_ update
-    r_(idx_next_) =
-        r_(idx_now_) +
-        0.5 * dt_ *
-            g_sav_.dot(vfs_->MinvOp(p_(idx_now_, Eigen::placeholders::all) + p_(idx_next_, Eigen::placeholders::all)));
+    // Minv is diagonal, hence linear: Minv (p_now + p_next) = Minv p_now + Minv p_next
+    const auto minv_p_next = vfs_->MinvOp(p_next);
+    ftype g_dot_minv_sum = 0;
+    for (int i = 0; i < N; ++i) {
+        g_dot_minv_sum += g_sav_[i] * (Minv_p_[i] + minv_p_next[i]);
+    }
+    r_[idx_next_] = r_[idx_now_] + ftype(0.5) * dt_ * g_dot_minv_sum;
 
     // Step 6: Resonator update
-    Psup_ = C0_feedback_ + C1_feedback_.transpose() * p_(idx_next_, Eigen::placeholders::all).transpose();
+    Psup_ = C0_feedback_ + Dot(C1_feedback_, p_next);
     sup_glottal_flow = (Psup_ - a_resonator_) / b_resonator_;
     // sup_glottal_flow
     //     = Rk_ * (Psub_(idx_next_) - Psup_)
@@ -160,65 +263,9 @@ void Voice<vf_pair, ftype>::Process(ftype Pin, ftype Q_chirp)
     //             * (p_(idx_now_, Eigen::placeholders::all) + p_(idx_next_, Eigen::placeholders::all)).transpose();
     resonator_->Process(sup_glottal_flow, Q_chirp);
 
-    // if (compute_powers_) {
-    //     // Optional computations needed for power balance variables
-    //     auto qmid =
-    //         0.5 * (q_(idx_now_, Eigen::placeholders::all) + q_(idx_next_, Eigen::placeholders::all)).transpose();
-    //     kinetic_energy_(idx_next_) =
-    //         0.5 * p_(idx_now_, Eigen::seq(0, 2)) *
-    //         (Eigen::Matrix<ftype, 3, 3>::Identity() - dt_ * dt_ / 4 * mass_matrix_inv_left * stiffness_matrix_left_ -
-    //          dt_ / 2 * mass_matrix_inv_left * dissipation_matrix_left_) *
-    //         mass_matrix_inv_left * p_(idx_now_, Eigen::seq(0, 2)).transpose();
-    //     kinetic_energy_(idx_next_) +=
-    //         0.5 * p_(idx_now_, Eigen::seq(3, 5)) *
-    //         (Eigen::Matrix<ftype, 3, 3>::Identity() - dt_ * dt_ / 4 * mass_matrix_inv_right * stiffness_matrix_right_
-    //         -
-    //          dt_ / 2 * mass_matrix_inv_right * dissipation_matrix_right_) *
-    //         mass_matrix_inv_right * p_(idx_now_, Eigen::seq(3, 5)).transpose();
-
-    //     potential_energy_(idx_next_) =
-    //         0.5 * qmid.head(3).transpose() * stiffness_matrix_left_ * qmid.head(3) + 0.5 * r_(idx_now_) *
-    //         r_(idx_now_);
-    //     potential_energy_(idx_next_) +=
-    //         0.5 * qmid.tail(3).transpose() * stiffness_matrix_right_ * qmid.tail(3) + 0.5 * r_(idx_now_) *
-    //         r_(idx_now_);
-
-    //     stored_power_kinetic_ = (kinetic_energy_(idx_next_) - kinetic_energy_(idx_now_)) / dt_;
-    //     stored_power_potential_ = (potential_energy_(idx_next_) - potential_energy_(idx_now_)) / dt_;
-    //     stored_power_ = stored_power_kinetic_ + stored_power_potential_;
-    // }
+    // The optional power-balance block (compute_powers_) is still commented out, as in the original.
 };
 
-// template<VFPairModel vf_pair, typename ftype>
-// std::tuple<Eigen::Vector<ftype, 3>, Eigen::Vector<ftype, 3>, Eigen::Matrix<ftype, 3, 3>> Voice<
-//     ftype>::GetModalCharacteristics()
-// {
-//     auto mass_matrix_inv_left = mass_matrix_inv_.diagonal().head(3).asDiagonal();
-//     auto mass_matrix_inv_right = mass_matrix_inv_.diagonal().tail(3).asDiagonal();
-//     // Compute for the left fold
-//     // We know that M, K and R are symmetric for this model.
-//     // Evaluate eigenfrequencies and eigenvectors from undamped problems
-//     Eigen::SelfAdjointEigenSolver<Eigen::Matrix<ftype, 3, 3>> eig(mass_matrix_inv_left * stiffness_matrix_left_);
-//     Eigen::Vector<ftype, 3> eigen_frequencies = eig.eigenvalues().cwiseMax(ftype(0)).cwiseSqrt() / (2 * M_PI);
-
-//     Eigen::Matrix<ftype, 3, 3> Phi = eig.eigenvectors();
-//     // Normalize wrt max displacement
-//     for (int i = 0; i < 3; ++i) {
-//         ftype norm = Phi.col(i).cwiseAbs().maxCoeff();
-//         if (norm > ftype(1e-12))
-//             Phi.col(i) /= norm;
-//     }
-
-//     // Modal damping ratio from projected dissipation matrix
-//     // ζ_i = φᵢᵀ D φᵢ / (2 ω_i)
-//     Eigen::Vector<ftype, 3> zeta = Eigen::Vector<ftype, 3>::Zero();
-//     for (int i = 0; i < 3; ++i)
-//         if (eigen_frequencies(i) > ftype(1e-12))
-//             zeta(i) = Phi.col(i).dot(dissipation_matrix_left_ * Phi.col(i)) /
-//                       (ftype(2) * ftype(2) * M_PI * eigen_frequencies(i));
-
-//     return {eigen_frequencies, zeta, Phi};
-// }
 template class Voice<BodyCoverPair<float>, float>;
 template class Voice<BodyCoverPair<double>, double>;
 

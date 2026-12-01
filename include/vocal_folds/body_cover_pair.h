@@ -1,9 +1,10 @@
 #pragma once
 
-#include <Eigen/Dense>
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <memory>
-#include <tuple>
+#include <vector>
 
 #include "noise_generator.h"
 #include "utility/smoothing.h"
@@ -15,28 +16,36 @@ enum FoldIdentifier { kRight, kLeft, kBoth };
 
 template<typename ftype>
 class BodyCoverPair {
+public:
+    // Necessary interface for the solver
+    using scalar_type = ftype;
+    using vec_type = std::vector<ftype>;
+    using mat_type = std::vector<std::vector<ftype>>;
+    using state_type = vec_type;      // Either q or p (size N)
+    using half_state_type = vec_type; // Quantities common to both folds (size half_N)
+
 private:
-    static const int N{6};
-    static const int half_N{3};
+    static constexpr int N{6};
+    static constexpr int half_N{3};
+    static constexpr int n_elong{4};
 
     // Both folds
     std::shared_ptr<BodyCoverVF<ftype>> left_vf_, right_vf_;
 
     // Matrices and intermediary quantities
-    Eigen::DiagonalMatrix<ftype, N> mass_matrix_inv_;                                        // Both folds
-    Eigen::Matrix<ftype, half_N, half_N> stiffness_matrix_left_, dissipation_matrix_left_;   // Left fold only
-    Eigen::Matrix<ftype, half_N, half_N> stiffness_matrix_right_, dissipation_matrix_right_; // Right fold only
-    Eigen::Vector<ftype, 4> elongations_;
+    vec_type mass_matrix_inv_;                                   // Diagonal, both folds (size N)
+    mat_type stiffness_matrix_left_, dissipation_matrix_left_;   // Left fold only (half_N x half_N)
+    mat_type stiffness_matrix_right_, dissipation_matrix_right_; // Right fold only (half_N x half_N)
+    vec_type elongations_;                                       //
 
     // The following quantities need to be defined only once for both folds, as they are related to the fluid flow
-    Eigen::Vector<ftype, half_N> masses_interpenetrations_, areas_below_masses_, smoothed_is_opened_,
-        masses_interpenetrations_derivatives_;
+    vec_type masses_interpenetrations_, areas_below_masses_, smoothed_is_opened_, masses_interpenetrations_derivatives_;
 
     // Intermediary variables
-    ftype area_ratio_, area_min_;
-    ftype mean_flow_;
+    ftype area_ratio_{0}, area_min_{0};
+    ftype mean_flow_{0};
 
-    ftype inter_0_pow_alpha_, inter_1_pow_alpha_, inter_0_pow_alpha_1_, inter_1_pow_alpha_1_;
+    ftype inter_0_pow_alpha_{0}, inter_1_pow_alpha_{0}, inter_0_pow_alpha_1_{0}, inter_1_pow_alpha_1_{0};
 
     /// ----------------------------------- Class specific members ----------------------------------------- ///
     // Fluid parameters
@@ -51,6 +60,76 @@ private:
     // Noise generator
     NoiseGenerator noise_generator_ = NoiseGenerator(NoiseColor::Pink);
 
+    /// ----------------------------------- Small linear algebra helpers ----------------------------------- ///
+
+    // result = E^T * diag(d) * E, with E the (4 x 3) elongation matrix and d of size 4
+    static mat_type ElongationTransposeDiagElongation(const vec_type& d)
+    {
+        const auto& E = BodyCoverVF<ftype>::elongation_matrix_;
+        mat_type result(half_N, vec_type(half_N, ftype(0)));
+        for (int i = 0; i < half_N; ++i) {
+            for (int j = 0; j < half_N; ++j) {
+                ftype sum = 0;
+                for (int k = 0; k < n_elong; ++k) {
+                    sum += E[k][i] * d[k] * E[k][j];
+                }
+                result[i][j] = sum;
+            }
+        }
+        return result;
+    }
+
+    // elongations_ = E * q[offset : offset + half_N]
+    void ComputeElongations(const state_type& state_q, int offset)
+    {
+        const auto& E = BodyCoverVF<ftype>::elongation_matrix_;
+        elongations_.assign(n_elong, ftype(0));
+        for (int k = 0; k < n_elong; ++k) {
+            ftype sum = 0;
+            for (int j = 0; j < half_N; ++j) {
+                sum += E[k][j] * state_q[offset + j];
+            }
+            elongations_[k] = sum;
+        }
+    }
+
+    // Nonlinear energy of one fold, from the current elongations_
+    ftype FoldEnl(const vec_type& stiffnesses, ftype eta_stiffness) const
+    {
+        ftype sum = 0;
+        for (int k = 0; k < n_elong; ++k) {
+            const ftype e2 = elongations_[k] * elongations_[k];
+            sum += stiffnesses[k] * e2 * e2;
+        }
+        return ftype(0.25) * eta_stiffness * sum;
+    }
+
+    // Nonlinear force of one fold, written to out[offset : offset + half_N], from the current elongations_
+    void FoldFnl(const vec_type& stiffnesses, ftype eta_stiffness, state_type& out, int offset) const
+    {
+        const auto& E = BodyCoverVF<ftype>::elongation_matrix_;
+        for (int i = 0; i < half_N; ++i) {
+            ftype sum = 0;
+            for (int k = 0; k < n_elong; ++k) {
+                const ftype e = elongations_[k];
+                sum += E[k][i] * stiffnesses[k] * e * e * e;
+            }
+            out[offset + i] = eta_stiffness * sum;
+        }
+    }
+
+    // out[offset : offset + half_N] = M * x[offset : offset + half_N], with M of size (half_N x half_N)
+    static void BlockMatVec(const mat_type& M, const state_type& x, state_type& out, int offset)
+    {
+        for (int i = 0; i < half_N; ++i) {
+            ftype sum = 0;
+            for (int j = 0; j < half_N; ++j) {
+                sum += M[i][j] * x[offset + j];
+            }
+            out[offset + i] = sum;
+        }
+    }
+
     void RecomputeMatrices(bool update_from_muscles)
     {
         if (update_from_muscles) {
@@ -61,31 +140,52 @@ private:
             right_vf_->FillDissipationCoefficients();
         }
 
-        mass_matrix_inv_.diagonal().head(3) = left_vf_->masses().inverse().diagonal();
-        mass_matrix_inv_.diagonal().tail(3) = right_vf_->masses().inverse().diagonal();
+        const vec_type left_masses = left_vf_->masses();
+        const vec_type right_masses = right_vf_->masses();
+        for (int i = 0; i < half_N; ++i) {
+            mass_matrix_inv_[i] = ftype(1) / left_masses[i];
+            mass_matrix_inv_[half_N + i] = ftype(1) / right_masses[i];
+        }
 
-        stiffness_matrix_left_ = BodyCoverVF<ftype>::elongation_matrix_.transpose() * left_vf_->stiffnesses() *
-                                 BodyCoverVF<ftype>::elongation_matrix_;
-        stiffness_matrix_right_ = BodyCoverVF<ftype>::elongation_matrix_.transpose() * right_vf_->stiffnesses() *
-                                  BodyCoverVF<ftype>::elongation_matrix_;
+        stiffness_matrix_left_ = ElongationTransposeDiagElongation(left_vf_->stiffnesses());
+        stiffness_matrix_right_ = ElongationTransposeDiagElongation(right_vf_->stiffnesses());
 
-        dissipation_matrix_left_ = BodyCoverVF<ftype>::elongation_matrix_.transpose() *
-                                   left_vf_->dissipation_coefficients() * BodyCoverVF<ftype>::elongation_matrix_;
-        dissipation_matrix_right_ = BodyCoverVF<ftype>::elongation_matrix_.transpose() *
-                                    right_vf_->dissipation_coefficients() * BodyCoverVF<ftype>::elongation_matrix_;
+        dissipation_matrix_left_ = ElongationTransposeDiagElongation(left_vf_->dissipation_coefficients());
+        dissipation_matrix_right_ = ElongationTransposeDiagElongation(right_vf_->dissipation_coefficients());
 
         // The left vocal fold is arbitrary taken as reference to update contact stiffness
-        contact_stiffness_ = 3 * left_vf_->stiffnesses().diagonal()(1); // Also arbitrary upper stiffness
+        contact_stiffness_ = 3 * left_vf_->stiffnesses()[1]; // Also arbitrary upper stiffness
+    }
+
+    // Applies a setter to the requested fold(s)
+    template<typename F>
+    void ApplyToFolds(FoldIdentifier fold_id, F&& f)
+    {
+        switch (fold_id) {
+        case kLeft: f(*left_vf_); break;
+        case kRight: f(*right_vf_); break;
+        default:
+            f(*left_vf_);
+            f(*right_vf_);
+            break;
+        }
     }
 
 public:
-    // Necessary interface for the solver
-    using scalar_type = ftype;
-    using state_type = Eigen::Vector<ftype, N>;           // Either q or p
-    using half_state_type = Eigen::Vector<ftype, half_N>; // Quantities common to both folds
     static inline constexpr int get_N() { return N; };
     static inline constexpr int get_half_N() { return half_N; };
-    BodyCoverPair()
+
+    BodyCoverPair():
+        mass_matrix_inv_(N, ftype(0)),
+        stiffness_matrix_left_(half_N, vec_type(half_N, ftype(0))),
+        dissipation_matrix_left_(half_N, vec_type(half_N, ftype(0))),
+        stiffness_matrix_right_(half_N, vec_type(half_N, ftype(0))),
+        dissipation_matrix_right_(half_N, vec_type(half_N, ftype(0))),
+        elongations_(n_elong, ftype(0)),
+        masses_interpenetrations_(half_N, ftype(0)),
+        areas_below_masses_(half_N, ftype(0)),
+        smoothed_is_opened_(half_N, ftype(0)),
+        masses_interpenetrations_derivatives_(half_N, ftype(0))
     {
         left_vf_ = std::make_shared<BodyCoverVF<ftype>>();
         right_vf_ = std::make_shared<BodyCoverVF<ftype>>();
@@ -95,57 +195,65 @@ public:
 
     void FillIntermediary(const state_type& state_q)
     {
-        masses_interpenetrations_ =
-            (state_q.head(half_N) - left_vf_->rest_positions() + state_q.tail(half_N) - right_vf_->rest_positions());
+        const vec_type left_rest = left_vf_->rest_positions();
+        const vec_type right_rest = right_vf_->rest_positions();
+        const vec_type left_lengths = left_vf_->lengths();
+        const vec_type right_lengths = right_vf_->lengths();
 
-        areas_below_masses_ = 0.5 * (left_vf_->lengths() + right_vf_->lengths())
-                                        .cwiseProduct(softplusMatrix(-masses_interpenetrations_, epsilon_smooth_));
-        smoothed_is_opened_ =
-            (-(masses_interpenetrations_ / epsilon_smooth_).array().tanh().matrix() + half_state_type::Ones()) / 2;
-        masses_interpenetrations_ =
-            (masses_interpenetrations_.array() > 0).select(masses_interpenetrations_, half_state_type::Zero());
+        for (int i = 0; i < half_N; ++i) {
+            const ftype interpenetration = state_q[i] - left_rest[i] + state_q[half_N + i] - right_rest[i];
 
-        inter_0_pow_alpha_ = pow(masses_interpenetrations_(0), alpha_contact_stiffness_);
-        inter_1_pow_alpha_ = pow(masses_interpenetrations_(1), alpha_contact_stiffness_);
-        inter_0_pow_alpha_1_ = masses_interpenetrations_(0) * inter_0_pow_alpha_;
-        inter_1_pow_alpha_1_ = masses_interpenetrations_(1) * inter_1_pow_alpha_;
+            // `softplus` is the scalar version of the smoothing function in utility/smoothing.h
+            areas_below_masses_[i] =
+                ftype(0.5) * (left_lengths[i] + right_lengths[i]) * softplus(-interpenetration, epsilon_smooth_);
+            smoothed_is_opened_[i] = (ftype(1) - std::tanh(interpenetration / epsilon_smooth_)) / 2;
+
+            masses_interpenetrations_[i] = (interpenetration > 0) ? interpenetration : ftype(0);
+        }
+
+        inter_0_pow_alpha_ = std::pow(masses_interpenetrations_[0], alpha_contact_stiffness_);
+        inter_1_pow_alpha_ = std::pow(masses_interpenetrations_[1], alpha_contact_stiffness_);
+        inter_0_pow_alpha_1_ = masses_interpenetrations_[0] * inter_0_pow_alpha_;
+        inter_1_pow_alpha_1_ = masses_interpenetrations_[1] * inter_1_pow_alpha_;
     };
 
     void EffectiveAreas(state_type& out_area_P_sub, state_type& out_area_P_sup)
     {
-        area_ratio_ = areas_below_masses_(1) / (areas_below_masses_(0) + 1e-14);
-        out_area_P_sub.setZero();
-        out_area_P_sup.setZero();
+        area_ratio_ = areas_below_masses_[1] / (areas_below_masses_[0] + ftype(1e-14));
+        out_area_P_sub.assign(N, ftype(0));
+        out_area_P_sup.assign(N, ftype(0));
+
+        const vec_type left_lengths = left_vf_->lengths();
+        const vec_type right_lengths = right_vf_->lengths();
+        const vec_type left_thick = left_vf_->thicknesses();
+        const vec_type right_thick = right_vf_->thicknesses();
+
         if (area_ratio_ > 1) {
-            out_area_P_sup.head(half_N) =
-                left_vf_->lengths().cwiseProduct(left_vf_->thicknesses()).cwiseProduct(smoothed_is_opened_);
-            out_area_P_sup.tail(half_N) =
-                right_vf_->lengths().cwiseProduct(right_vf_->thicknesses()).cwiseProduct(smoothed_is_opened_);
+            for (int i = 0; i < half_N; ++i) {
+                out_area_P_sup[i] = left_lengths[i] * left_thick[i] * smoothed_is_opened_[i];
+                out_area_P_sup[half_N + i] = right_lengths[i] * right_thick[i] * smoothed_is_opened_[i];
+            }
 
             // The body mass should never be exposed to fluid pressure
-            out_area_P_sup(2) = 0;
-            out_area_P_sup(half_N + 2) = 0;
+            out_area_P_sup[2] = 0;
+            out_area_P_sup[half_N + 2] = 0;
         } else {
-            out_area_P_sub(0) = left_vf_->lengths()(0) * left_vf_->thicknesses()(0) * (1 - area_ratio_ * area_ratio_) *
-                                (smoothed_is_opened_(0));
-            out_area_P_sup(0) = left_vf_->lengths()(0) * left_vf_->thicknesses()(0) * (area_ratio_ * area_ratio_) *
-                                (smoothed_is_opened_(0));
-            out_area_P_sup(1) = left_vf_->lengths()(1) * left_vf_->thicknesses()(1) * (smoothed_is_opened_(1));
+            const ftype ratio_sq = area_ratio_ * area_ratio_;
 
-            out_area_P_sub(half_N) = right_vf_->lengths()(0) * right_vf_->thicknesses()(0) *
-                                     (1 - area_ratio_ * area_ratio_) * (smoothed_is_opened_(0));
+            out_area_P_sub[0] = left_lengths[0] * left_thick[0] * (1 - ratio_sq) * smoothed_is_opened_[0];
+            out_area_P_sup[0] = left_lengths[0] * left_thick[0] * ratio_sq * smoothed_is_opened_[0];
+            out_area_P_sup[1] = left_lengths[1] * left_thick[1] * smoothed_is_opened_[1];
 
-            out_area_P_sup(half_N) = right_vf_->lengths()(0) * right_vf_->thicknesses()(0) *
-                                     (area_ratio_ * area_ratio_) * (smoothed_is_opened_(0));
-            out_area_P_sup(half_N + 1) =
-                right_vf_->lengths()(1) * right_vf_->thicknesses()(1) * (smoothed_is_opened_(1));
+            out_area_P_sub[half_N] = right_lengths[0] * right_thick[0] * (1 - ratio_sq) * smoothed_is_opened_[0];
+            out_area_P_sup[half_N] = right_lengths[0] * right_thick[0] * ratio_sq * smoothed_is_opened_[0];
+            out_area_P_sup[half_N + 1] = right_lengths[1] * right_thick[1] * smoothed_is_opened_[1];
         }
     };
 
     ftype ComputeFlow(const ftype& Psub, const ftype& Psup)
     {
-        area_min_ = areas_below_masses_(Eigen::seq(0, 1)).minCoeff();
-        mean_flow_ = area_min_ * sqrt(2 / (kt_ * rho0_) * abs(Psub - Psup)) * sgn(Psub - Psup);
+        area_min_ = std::min(areas_below_masses_[0], areas_below_masses_[1]);
+        mean_flow_ = area_min_ * std::sqrt(2 / (kt_ * rho0_) * std::abs(Psub - Psup)) * sgn(Psub - Psup);
         return mean_flow_ * (1 + noise_ratio_ * (noise_generator_.Process() + 1) / 2.f);
     };
 
@@ -154,25 +262,17 @@ public:
         if (recompute_intermediary) {
             FillIntermediary(state_q);
         }
-        // Left fold
         ftype Enl = 0;
-        elongations_ = BodyCoverVF<ftype>::elongation_matrix_ * state_q.head(half_N);
-        Enl += 0.25 * left_vf_->eta_stiffness() *
-               (left_vf_->stiffnesses().diagonal().array() * elongations_.array() * elongations_.array() *
-                elongations_.array() * elongations_.array())
-                   .sum();
+
+        // Left fold
+        ComputeElongations(state_q, 0);
+        Enl += FoldEnl(left_vf_->stiffnesses(), left_vf_->eta_stiffness());
+
         // Right fold
-        elongations_ = BodyCoverVF<ftype>::elongation_matrix_ * state_q.tail(half_N);
-        Enl += 0.25 * right_vf_->eta_stiffness() *
-               (right_vf_->stiffnesses().diagonal().array() * elongations_.array() * elongations_.array() *
-                elongations_.array() * elongations_.array())
-                   .sum();
+        ComputeElongations(state_q, half_N);
+        Enl += FoldEnl(right_vf_->stiffnesses(), right_vf_->eta_stiffness());
 
         // Contact
-        // Enl += contact_stiffness_ *
-        //        (pow(masses_interpenetrations_(0), alpha_contact_stiffness_ + 1) +
-        //         pow(masses_interpenetrations_(1), alpha_contact_stiffness_ + 1)) /
-        //        (alpha_contact_stiffness_ + 1);
         Enl += contact_stiffness_ * (inter_0_pow_alpha_1_ + inter_1_pow_alpha_1_) / (alpha_contact_stiffness_ + 1);
 
         return Enl;
@@ -183,123 +283,90 @@ public:
         if (recompute_intermediary) {
             FillIntermediary(state_q);
         }
+        if (out.size() != static_cast<std::size_t>(N)) {
+            out.assign(N, ftype(0));
+        }
+
         // Left fold
-        elongations_ = BodyCoverVF<ftype>::elongation_matrix_ * state_q.head(half_N);
-        out.head(3) = left_vf_->eta_stiffness() * BodyCoverVF<ftype>::elongation_matrix_.transpose() *
-                      (left_vf_->stiffnesses().diagonal().array() * elongations_.array() * elongations_.array() *
-                       elongations_.array())
-                          .matrix();
+        ComputeElongations(state_q, 0);
+        FoldFnl(left_vf_->stiffnesses(), left_vf_->eta_stiffness(), out, 0);
+
         // Right fold
-        elongations_ = BodyCoverVF<ftype>::elongation_matrix_ * state_q.tail(half_N);
-        out.tail(3) = right_vf_->eta_stiffness() * BodyCoverVF<ftype>::elongation_matrix_.transpose() *
-                      (right_vf_->stiffnesses().diagonal().array() * elongations_.array() * elongations_.array() *
-                       elongations_.array())
-                          .matrix();
+        ComputeElongations(state_q, half_N);
+        FoldFnl(right_vf_->stiffnesses(), right_vf_->eta_stiffness(), out, half_N);
 
         // Contact
-        // out(0) += contact_stiffness_ * pow(masses_interpenetrations_(0), alpha_contact_stiffness_);
-        // out(1) += contact_stiffness_ * pow(masses_interpenetrations_(1), alpha_contact_stiffness_);
-        // out(3) += contact_stiffness_ * pow(masses_interpenetrations_(0), alpha_contact_stiffness_);
-        // out(4) += contact_stiffness_ * pow(masses_interpenetrations_(1), alpha_contact_stiffness_);
-        out(0) += contact_stiffness_ * inter_0_pow_alpha_;
-        out(1) += contact_stiffness_ * inter_1_pow_alpha_;
-        out(3) += contact_stiffness_ * inter_0_pow_alpha_;
-        out(4) += contact_stiffness_ * inter_1_pow_alpha_;
+        out[0] += contact_stiffness_ * inter_0_pow_alpha_;
+        out[1] += contact_stiffness_ * inter_1_pow_alpha_;
+        out[3] += contact_stiffness_ * inter_0_pow_alpha_;
+        out[4] += contact_stiffness_ * inter_1_pow_alpha_;
     };
 
     void KOp(const state_type& state_q, state_type& out)
     {
-        out.template head<half_N>().noalias() = stiffness_matrix_left_ * state_q.template head<half_N>();
-        out.template tail<half_N>().noalias() = stiffness_matrix_right_ * state_q.template tail<half_N>();
+        if (out.size() != static_cast<std::size_t>(N)) {
+            out.assign(N, ftype(0));
+        }
+        BlockMatVec(stiffness_matrix_left_, state_q, out, 0);
+        BlockMatVec(stiffness_matrix_right_, state_q, out, half_N);
     };
     void ROp(const state_type& state_p, state_type& out)
     {
-        out.template head<half_N>().noalias() = dissipation_matrix_left_ * state_p.template head<half_N>();
-        out.template tail<half_N>().noalias() = dissipation_matrix_right_ * state_p.template tail<half_N>();
+        if (out.size() != static_cast<std::size_t>(N)) {
+            out.assign(N, ftype(0));
+        }
+        BlockMatVec(dissipation_matrix_left_, state_p, out, 0);
+        BlockMatVec(dissipation_matrix_right_, state_p, out, half_N);
     };
-    state_type MinvOp(const state_type& state_p) { return mass_matrix_inv_ * state_p; };
+    state_type MinvOp(const state_type& state_p)
+    {
+        state_type out(N);
+        for (int i = 0; i < N; ++i) {
+            out[i] = mass_matrix_inv_[i] * state_p[i];
+        }
+        return out;
+    };
 
     half_state_type ReadEffectiveOpenings() { return areas_below_masses_; };
 
     /// ----------------------------------- Control functions ----------------------------------------- ///
     void set_rest_positions(const half_state_type& rest_positions, FoldIdentifier fold_id = kBoth)
     {
-        switch (fold_id) {
-        case kLeft: left_vf_->set_rest_positions(rest_positions); break;
-        case kRight: right_vf_->set_rest_positions(rest_positions); break;
-        default:
-            left_vf_->set_rest_positions(rest_positions);
-            right_vf_->set_rest_positions(rest_positions);
-            break;
-        }
+        ApplyToFolds(fold_id, [&](BodyCoverVF<ftype>& vf) { vf.set_rest_positions(rest_positions); });
     };
     void set_rest_positions(const ftype& lower, const ftype& upper, const ftype& body, FoldIdentifier fold_id = kBoth)
     {
-        half_state_type v;
-        v << lower, upper, body;
-        set_rest_positions(v, fold_id);
+        set_rest_positions(half_state_type{lower, upper, body}, fold_id);
     };
 
     void set_masses(const half_state_type& masses, FoldIdentifier fold_id = kBoth)
     {
-        switch (fold_id) {
-        case kLeft: left_vf_->set_masses(masses); break;
-        case kRight: right_vf_->set_masses(masses); break;
-        default:
-            left_vf_->set_masses(masses);
-            right_vf_->set_masses(masses);
-            break;
-        }
+        ApplyToFolds(fold_id, [&](BodyCoverVF<ftype>& vf) { vf.set_masses(masses); });
         RecomputeMatrices(false);
     };
     void set_masses(const ftype& lower, const ftype& upper, const ftype& body, FoldIdentifier fold_id = kBoth)
     {
-        half_state_type v;
-        v << lower, upper, body;
-        set_masses(v, fold_id);
+        set_masses(half_state_type{lower, upper, body}, fold_id);
     };
 
     void set_length(const ftype& length, FoldIdentifier fold_id = kBoth)
     {
-        switch (fold_id) {
-        case kLeft: left_vf_->set_length(length); break;
-        case kRight: right_vf_->set_length(length); break;
-        default:
-            left_vf_->set_length(length);
-            right_vf_->set_length(length);
-            break;
-        }
+        ApplyToFolds(fold_id, [&](BodyCoverVF<ftype>& vf) { vf.set_length(length); });
     };
 
     void set_thicknesses(const half_state_type& thicknesses, FoldIdentifier fold_id = kBoth)
     {
-        switch (fold_id) {
-        case kLeft: left_vf_->set_thicknesses(thicknesses); break;
-        case kRight: right_vf_->set_thicknesses(thicknesses); break;
-        default:
-            left_vf_->set_thicknesses(thicknesses);
-            right_vf_->set_thicknesses(thicknesses);
-            break;
-        }
+        ApplyToFolds(fold_id, [&](BodyCoverVF<ftype>& vf) { vf.set_thicknesses(thicknesses); });
         RecomputeMatrices(false);
     };
     void set_thicknesses(const ftype& lower, const ftype& upper, const ftype& body, FoldIdentifier fold_id = kBoth)
     {
-        half_state_type v;
-        v << lower, upper, body;
-        set_thicknesses(v, fold_id);
+        set_thicknesses(half_state_type{lower, upper, body}, fold_id);
     };
 
-    void set_stiffnesses(const Eigen::Vector<ftype, 4>& stiffnesses, FoldIdentifier fold_id = kBoth)
+    void set_stiffnesses(const vec_type& stiffnesses, FoldIdentifier fold_id = kBoth)
     {
-        switch (fold_id) {
-        case kLeft: left_vf_->set_stiffnesses(stiffnesses); break;
-        case kRight: right_vf_->set_stiffnesses(stiffnesses); break;
-        default:
-            left_vf_->set_stiffnesses(stiffnesses);
-            right_vf_->set_stiffnesses(stiffnesses);
-            break;
-        }
+        ApplyToFolds(fold_id, [&](BodyCoverVF<ftype>& vf) { vf.set_stiffnesses(stiffnesses); });
         RecomputeMatrices(false);
     };
     void set_stiffnesses(const ftype& lower,
@@ -308,21 +375,12 @@ public:
                          const ftype& coupling,
                          FoldIdentifier fold_id = kBoth)
     {
-        Eigen::Vector<ftype, 4> v;
-        v << lower, upper, body, coupling;
-        set_stiffnesses(v, fold_id);
+        set_stiffnesses(vec_type{lower, upper, body, coupling}, fold_id);
     };
 
     void set_eta_stiffness(const ftype& eta_stiffness, FoldIdentifier fold_id = kBoth)
     {
-        switch (fold_id) {
-        case kLeft: left_vf_->set_eta_stiffness(eta_stiffness); break;
-        case kRight: right_vf_->set_eta_stiffness(eta_stiffness); break;
-        default:
-            left_vf_->set_eta_stiffness(eta_stiffness);
-            right_vf_->set_eta_stiffness(eta_stiffness);
-            break;
-        }
+        ApplyToFolds(fold_id, [&](BodyCoverVF<ftype>& vf) { vf.set_eta_stiffness(eta_stiffness); });
     }
     void set_contact_stiffness(const ftype& contact_stiffness)
     {
@@ -338,27 +396,11 @@ public:
                                 const ftype& lc_activity,
                                 FoldIdentifier fold_id = kBoth)
     {
-        switch (fold_id) {
-        case kLeft:
-            left_vf_->SetCricothyroidActivity(ct_activity);
-            left_vf_->SetThyroarytenoidActivity(ta_activity);
-            left_vf_->SetCricoarytenoidActivity(lc_activity);
-            break;
-        case kRight:
-            right_vf_->SetCricothyroidActivity(ct_activity);
-            right_vf_->SetThyroarytenoidActivity(ta_activity);
-            right_vf_->SetCricoarytenoidActivity(lc_activity);
-            break;
-        default:
-            left_vf_->SetCricothyroidActivity(ct_activity);
-            left_vf_->SetThyroarytenoidActivity(ta_activity);
-            left_vf_->SetCricoarytenoidActivity(lc_activity);
-
-            right_vf_->SetCricothyroidActivity(ct_activity);
-            right_vf_->SetThyroarytenoidActivity(ta_activity);
-            right_vf_->SetCricoarytenoidActivity(lc_activity);
-            break;
-        }
+        ApplyToFolds(fold_id, [&](BodyCoverVF<ftype>& vf) {
+            vf.SetCricothyroidActivity(ct_activity);
+            vf.SetThyroarytenoidActivity(ta_activity);
+            vf.SetCricoarytenoidActivity(lc_activity);
+        });
         RecomputeMatrices(true);
     };
 
@@ -393,53 +435,29 @@ public:
     // Getters
     inline half_state_type get_rest_positions(FoldIdentifier fold_id = kBoth)
     {
-        if (fold_id == kRight) {
-            return right_vf_->rest_positions();
-        } else {
-            return left_vf_->rest_positions();
-        }
+        return (fold_id == kRight) ? right_vf_->rest_positions() : left_vf_->rest_positions();
     };
 
     inline half_state_type get_masses(FoldIdentifier fold_id = kBoth)
     {
-        if (fold_id == kRight) {
-            return right_vf_->masses().diagonal();
-        } else {
-            return left_vf_->masses().diagonal();
-        }
+        return (fold_id == kRight) ? right_vf_->masses() : left_vf_->masses();
     };
 
     inline half_state_type get_lengths(FoldIdentifier fold_id = kBoth)
     {
-        if (fold_id == kRight) {
-            return right_vf_->lengths();
-        } else {
-            return left_vf_->lengths();
-        }
+        return (fold_id == kRight) ? right_vf_->lengths() : left_vf_->lengths();
     };
     inline half_state_type get_thicknesses(FoldIdentifier fold_id = kBoth)
     {
-        if (fold_id == kRight) {
-            return right_vf_->thicknesses();
-        } else {
-            return left_vf_->thicknesses();
-        }
+        return (fold_id == kRight) ? right_vf_->thicknesses() : left_vf_->thicknesses();
     };
-    inline Eigen::Vector<ftype, 4> get_stiffnesses(FoldIdentifier fold_id = kBoth)
+    inline vec_type get_stiffnesses(FoldIdentifier fold_id = kBoth)
     {
-        if (fold_id == kRight) {
-            return right_vf_->stiffnesses().diagonal();
-        } else {
-            return left_vf_->stiffnesses().diagonal();
-        }
+        return (fold_id == kRight) ? right_vf_->stiffnesses() : left_vf_->stiffnesses();
     };
     inline ftype get_eta_stiffness(FoldIdentifier fold_id = kBoth)
     {
-        if (fold_id == kRight) {
-            return right_vf_->eta_stiffness();
-        } else {
-            return left_vf_->eta_stiffness();
-        }
+        return (fold_id == kRight) ? right_vf_->eta_stiffness() : left_vf_->eta_stiffness();
     }
 
     inline ftype get_contact_stiffness() { return contact_stiffness_; }

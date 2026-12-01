@@ -35,6 +35,14 @@ foreach(example IN LISTS examples)
     add_executable(phonos-${example})
     target_sources(phonos-${example} PRIVATE ${source_file})
     target_link_libraries(phonos-${example} PRIVATE phonos::phonos)
+
+    target_compile_options(phonos-${example} PRIVATE
+			-O3
+			-ffast-math
+			-funroll-loops
+			-fno-omit-frame-pointer
+			-DNDEBUG
+	)
     
     if(NOT is_top_level)
         win_copy_deps_to_target_dir(phonos-${example} phonos::phonos)
