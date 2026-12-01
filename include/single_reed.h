@@ -5,7 +5,6 @@
 #include "utility/smoothing.h"
 #include "websterFDTD.h"
 
-#include <Eigen/Dense>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -41,16 +40,16 @@ private:
     ftype smoothed_is_opened_;
 
     // State
-    Eigen::Vector<ftype, 2> p_, q_, r_;
+    std::vector<ftype> p_, q_, r_;
     ftype p_inter_, q_inter_;
     std::size_t idx_now_{0}, idx_next_{1};
 
-    Eigen::Vector<ftype, 2> Psub_, Psub_centered_;
+    std::vector<ftype> Psub_, Psub_centered_;
     ftype Psup_;
 
     // Power variables
     bool compute_powers_{false};
-    Eigen::Vector<ftype, 2> kinetic_energy_, potential_energy_;
+    std::vector<ftype> kinetic_energy_, potential_energy_;
     ftype dissipated_power_, dissipated_power_flow_, dissipated_power_reed_;
     ftype external_power_, external_power_sub_, external_power_sup_;
     ftype stored_power_, stored_power_potential_, stored_power_kinetic_;
@@ -83,19 +82,19 @@ public:
     inline ftype ReadDisplacement()
     {
         // Midpoint to evaluate on the same grid as inputs and momentums.
-        return (q_(idx_now_) + q_(idx_next_)) * 0.5;
+        return (q_[idx_now_] + q_[idx_next_]) * 0.5;
     };
 
     inline ftype ReadEffectiveOpening() { return opening_; };
 
     inline ftype ReadRadiatedPressure() { return resonator_->ReadRadiatedPressure(); }
-    inline ftype ReadAuxiliaryVariable() { return r_(idx_now_); };
+    inline ftype ReadAuxiliaryVariable() { return r_[idx_now_]; };
 
     // Flow variables
     inline ftype ReadMeanMouthpieceFlow() { return mean_flow_; };
     inline ftype ReadMouthpieceFlow() { return resonator_flow_; };
-    inline ftype ReadPressureDrop() { return Psub_(idx_now_) - Psup_; };
-    inline ftype getCurrentState() { return Psub_(idx_now_) - Psup_; };
+    inline ftype ReadPressureDrop() { return Psub_[idx_now_] - Psup_; };
+    inline ftype getCurrentState() { return Psub_[idx_now_] - Psup_; };
 
     // Power variables
     std::tuple<ftype, ftype, ftype> getCurrentDissipatedPowers()
