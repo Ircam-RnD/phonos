@@ -173,13 +173,13 @@ public:
 
     // Direct accessors to lower level parameters for easier read in the larynx class
     // (masses, stiffnesses and dissipation coefficients are the diagonals of the corresponding matrices)
-    std::vector<T> masses() { return masses_; }
-    std::vector<T> rest_positions() { return rest_positions_; }
-    std::vector<T> dissipation_coefficients() { return dissipation_coefficients_; }
-    std::vector<T> lengths() { return lengths_; }
-    std::vector<T> thicknesses() { return thicknesses_; }
-    std::vector<T> stiffnesses() { return stiffnesses_; }
-    T eta_stiffness() { return eta_stiffness_; }
+    const std::vector<T>& masses() { return masses_; }
+    const std::vector<T>& rest_positions() { return rest_positions_; }
+    const std::vector<T>& dissipation_coefficients() { return dissipation_coefficients_; }
+    const std::vector<T>& lengths() { return lengths_; }
+    const std::vector<T>& thicknesses() { return thicknesses_; }
+    const std::vector<T>& stiffnesses() { return stiffnesses_; }
+    const T& eta_stiffness() { return eta_stiffness_; }
 
     // Lower level parameters setters
     void set_masses(const std::vector<T>& masses) { masses_ = ClipVector(masses, T(1e-6), T(1e-3)); };

@@ -52,7 +52,7 @@ private:
     ftype noise_ratio_{0};
     ftype rho0_{1.2}, c0_{340}, kt_{1.3};
     // Contact parameters
-    ftype contact_stiffness_{15}, alpha_contact_stiffness_{1.3};
+    ftype contact_stiffness_{15}, alpha_contact_stiffness_{2};
 
     // Smoothing at channel closure
     ftype epsilon_smooth_{1e-5};
@@ -195,10 +195,10 @@ public:
 
     void FillIntermediary(const state_type& state_q)
     {
-        const vec_type left_rest = left_vf_->rest_positions();
-        const vec_type right_rest = right_vf_->rest_positions();
-        const vec_type left_lengths = left_vf_->lengths();
-        const vec_type right_lengths = right_vf_->lengths();
+        const auto& left_rest = left_vf_->rest_positions();
+        const auto& right_rest = right_vf_->rest_positions();
+        const auto& left_lengths = left_vf_->lengths();
+        const auto& right_lengths = right_vf_->lengths();
 
         for (int i = 0; i < half_N; ++i) {
             const ftype interpenetration = state_q[i] - left_rest[i] + state_q[half_N + i] - right_rest[i];
@@ -223,10 +223,10 @@ public:
         out_area_P_sub.assign(N, ftype(0));
         out_area_P_sup.assign(N, ftype(0));
 
-        const vec_type left_lengths = left_vf_->lengths();
-        const vec_type right_lengths = right_vf_->lengths();
-        const vec_type left_thick = left_vf_->thicknesses();
-        const vec_type right_thick = right_vf_->thicknesses();
+        const auto& left_lengths = left_vf_->lengths();
+        const auto& right_lengths = right_vf_->lengths();
+        const auto& left_thick = left_vf_->thicknesses();
+        const auto& right_thick = right_vf_->thicknesses();
 
         if (area_ratio_ > 1) {
             for (int i = 0; i < half_N; ++i) {

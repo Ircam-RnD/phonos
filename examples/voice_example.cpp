@@ -15,7 +15,7 @@ int main(int, char*[])
 {
     std::string path = "voice.wav";
     float samplerate = 48000;
-    float duration = 2.0;
+    float duration = 200;
     float subglottal_pressure = 2000;
     std::size_t num_sample = static_cast<int>(samplerate * duration);
     phonos::Voice<phonos::BodyCoverPair<double>, double> proc(samplerate, true);
@@ -23,7 +23,7 @@ int main(int, char*[])
     art.SetFromVowel(phonos::vowels::a);
     proc.get_resonator()->set_l0(17e-2);
     proc.get_resonator()->set_time_varying_geometry(true);
-    proc.get_resonator()->set_N_update_geometry(10);
+    proc.get_resonator()->set_N_update_geometry(1);
     proc.get_resonator()->SetTargetGeometryFromArticulation(art);
     proc.get_resonator()->set_lp_frequencies(3);
     proc.get_resonator()->initializeFilters();
