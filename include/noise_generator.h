@@ -45,9 +45,12 @@ public:
 
         uint32_t changed = std::countr_zero(counter_);
 
+        float old_value;
+        float new_value;
+
         if (changed < kNumStreams) {
-            float old_value = state_[changed];
-            float new_value = GenerateWhite();
+            old_value = state_[changed];
+            new_value = GenerateWhite();
 
             state_[changed] = new_value;
             running_sum_ += new_value - old_value;
