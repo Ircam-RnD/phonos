@@ -220,8 +220,6 @@ public:
     void EffectiveAreas(state_type& out_area_P_sub, state_type& out_area_P_sup)
     {
         area_ratio_ = areas_below_masses_[1] / (areas_below_masses_[0] + ftype(1e-14));
-        out_area_P_sub.assign(N, ftype(0));
-        out_area_P_sup.assign(N, ftype(0));
 
         const auto& left_lengths = left_vf_->lengths();
         const auto& right_lengths = right_vf_->lengths();
@@ -233,10 +231,6 @@ public:
                 out_area_P_sup[i] = left_lengths[i] * left_thick[i] * smoothed_is_opened_[i];
                 out_area_P_sup[half_N + i] = right_lengths[i] * right_thick[i] * smoothed_is_opened_[i];
             }
-
-            // The body mass should never be exposed to fluid pressure
-            out_area_P_sup[2] = 0;
-            out_area_P_sup[half_N + 2] = 0;
         } else {
             const ftype ratio_sq = area_ratio_ * area_ratio_;
 
@@ -248,6 +242,9 @@ public:
             out_area_P_sup[half_N] = right_lengths[0] * right_thick[0] * ratio_sq * smoothed_is_opened_[0];
             out_area_P_sup[half_N + 1] = right_lengths[1] * right_thick[1] * smoothed_is_opened_[1];
         }
+        // The body mass should never be exposed to fluid pressure
+        out_area_P_sup[2] = 0;
+        out_area_P_sup[half_N + 2] = 0;
     };
 
     ftype ComputeFlow(const ftype& Psub, const ftype& Psup)
@@ -318,13 +315,11 @@ public:
         BlockMatVec(dissipation_matrix_left_, state_p, out, 0);
         BlockMatVec(dissipation_matrix_right_, state_p, out, half_N);
     };
-    state_type MinvOp(const state_type& state_p)
+    void MinvOp(const state_type& state_p, state_type& out)
     {
-        state_type out(N);
         for (int i = 0; i < N; ++i) {
             out[i] = mass_matrix_inv_[i] * state_p[i];
         }
-        return out;
     };
 
     half_state_type ReadEffectiveOpenings() { return areas_below_masses_; };

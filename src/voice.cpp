@@ -60,6 +60,9 @@ Voice<vf_pair, ftype>::Voice(ftype samplerate, bool yielding_walls)
     g_sav_.assign(N, ftype(0));
     Fnl_.assign(N, ftype(0));
     Minv_p_.assign(N, ftype(0));
+    Minv_p_next_.assign(N, ftype(0));
+    Minv_g_.assign(N, ftype(0));
+    Minv_Psup_.assign(N, ftype(0));
     KOp_result_.assign(N, ftype(0));
     ROp_result_.assign(N, ftype(0));
     rhs_.assign(N, ftype(0));
@@ -131,10 +134,10 @@ void Voice<vf_pair, ftype>::ComputeSavVector()
 
         epsilon_sav_ = r_[idx_now_] - std::sqrt(2 * Enl_);
 
-        const auto minv_p = vfs_->MinvOp(p_[idx_now_]);
+        vfs_->MinvOp(p_[idx_now_], Minv_p_);
         ftype l1_norm = 0;
         for (int i = 0; i < N; ++i) {
-            l1_norm += std::abs(minv_p[i]);
+            l1_norm += std::abs(Minv_p_[i]);
         }
 
         const auto& p_now = p_[idx_now_];
@@ -182,7 +185,7 @@ void Voice<vf_pair, ftype>::Process(ftype Pin, ftype Q_chirp)
     Psub_centered_[idx_next_] = Pin;                                                        // P^{n+1}
     Psub_[idx_next_] = (Psub_centered_[idx_next_] + Psub_centered_[idx_now_]) * ftype(0.5); // P^{n+1/2}
     // Step 1: q_ update
-    Minv_p_ = vfs_->MinvOp(p_now);
+    vfs_->MinvOp(p_now, Minv_p_);
     for (int i = 0; i < N; ++i) {
         q_next[i] = q_now[i] + dt_ * Minv_p_[i];
     }
@@ -199,9 +202,9 @@ void Voice<vf_pair, ftype>::Process(ftype Pin, ftype Q_chirp)
     const ftype inv_coupling = 1 / (Rk_ + 1 / b_resonator_);
     C0_feedback_ = inv_coupling * (a_resonator_ / b_resonator_ + Rk_ * Psub_[idx_next_] +
                                    ftype(0.5) * Dot(effective_surfaces_Psub_, Minv_p_));
-    const auto minv_Psup = vfs_->MinvOp(effective_surfaces_Psup_);
+    vfs_->MinvOp(effective_surfaces_Psup_, Minv_Psup_);
     for (int i = 0; i < N; ++i) {
-        C1_feedback_[i] = inv_coupling * ftype(0.5) * minv_Psup[i];
+        C1_feedback_[i] = inv_coupling * ftype(0.5) * Minv_Psup_[i];
     }
 
     // Step 4: solve for pnext using Woodburry
@@ -215,11 +218,11 @@ void Voice<vf_pair, ftype>::Process(ftype Pin, ftype Q_chirp)
     }
 
     // U = [dt/4 * g, S_sup] (N x 2, stored as two columns), V = [Minv g ; C1^T] (2 x N, stored as two rows)
-    const auto minv_g = vfs_->MinvOp(g_sav_);
+    vfs_->MinvOp(g_sav_, Minv_g_);
     for (int i = 0; i < N; ++i) {
-        u_woodburry_[0][i] = dt_ / 4 * g_sav_[i];
+        u_woodburry_[0][i] = dt_ * ftype(0.25) * g_sav_[i];
         u_woodburry_[1][i] = effective_surfaces_Psup_[i];
-        v_woodburry_[0][i] = minv_g[i];
+        v_woodburry_[0][i] = Minv_g_[i];
         v_woodburry_[1][i] = C1_feedback_[i];
     }
 
@@ -247,10 +250,10 @@ void Voice<vf_pair, ftype>::Process(ftype Pin, ftype Q_chirp)
 
     // Step 5: r_ update
     // Minv is diagonal, hence linear: Minv (p_now + p_next) = Minv p_now + Minv p_next
-    const auto minv_p_next = vfs_->MinvOp(p_next);
+    vfs_->MinvOp(p_next, Minv_p_next_);
     ftype g_dot_minv_sum = 0;
     for (int i = 0; i < N; ++i) {
-        g_dot_minv_sum += g_sav_[i] * (Minv_p_[i] + minv_p_next[i]);
+        g_dot_minv_sum += g_sav_[i] * (Minv_p_[i] + Minv_p_next_[i]);
     }
     r_[idx_next_] = r_[idx_now_] + ftype(0.5) * dt_ * g_dot_minv_sum;
 

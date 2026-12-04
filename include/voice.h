@@ -44,7 +44,9 @@ private:
     std::vector<std::vector<ftype>> v_woodburry_;
     std::vector<std::vector<ftype>> u_woodburry_;
     std::vector<std::vector<ftype>> woodburry_inv_;
-    std::vector<ftype> Minv_p_;
+    std::vector<ftype> Minv_p_, Minv_p_next_;
+    std::vector<ftype> Minv_g_;
+    std::vector<ftype> Minv_Psup_;
 
     // State
     std::vector<std::vector<ftype>> p_, q_;
