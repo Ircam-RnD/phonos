@@ -52,7 +52,8 @@ void WebsterFDTD<ftype, kMaxN>::DspSetup(ftype sampleRate, Articulation* art)
         std::copy_n(S_direct_.begin(), N_, S_direct_last_.begin());
         ComputeDiscreteGeometry();
     }
-    std::copy_n(S_primal_.begin(), N_, S_primal_last_.begin());
+    S_primal_last_ = S_primal_;
+    // std::copy_n(S_primal_.begin(), N_, S_primal_last_.begin());
 
     // Radiation
     UpdateRadiationParameters();
@@ -110,6 +111,8 @@ void WebsterFDTD<ftype, kMaxN>::SetTargetGeometryFromArticulation(Articulation a
         ComputeDiscreteGeometry();
         UpdateRadiationParameters();
         UpdateCoefficients();
+        initializeFilters();
+        S_primal_last_ = S_primal_;
     }
 }
 

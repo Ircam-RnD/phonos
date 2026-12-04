@@ -24,7 +24,7 @@ int main(int, char*[])
     proc.get_resonator()->set_l0(17e-2);
     proc.get_resonator()->set_time_varying_geometry(true);
     proc.get_resonator()->set_N_update_geometry(1);
-    proc.get_resonator()->SetTargetGeometryFromArticulation(art);
+    proc.get_resonator()->SetTargetGeometryFromArticulation(art, true);
     proc.get_resonator()->set_lp_frequencies(3);
     proc.get_resonator()->initializeFilters();
 
