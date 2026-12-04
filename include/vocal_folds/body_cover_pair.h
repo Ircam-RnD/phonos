@@ -83,7 +83,6 @@ private:
     void ComputeElongations(const state_type& state_q, int offset)
     {
         const auto& E = BodyCoverVF<ftype>::elongation_matrix_;
-        elongations_.assign(n_elong, ftype(0));
         for (int k = 0; k < n_elong; ++k) {
             ftype sum = 0;
             for (int j = 0; j < half_N; ++j) {
@@ -203,11 +202,16 @@ public:
 
         for (int i = 0; i < half_N; ++i) {
             const ftype interpenetration = state_q[i] - left_rest[i] + state_q[half_N + i] - right_rest[i];
+            const ftype interpenetration_2_epsilon_2 =
+                interpenetration * interpenetration + epsilon_smooth_ * epsilon_smooth_;
 
-            // `softplus` is the scalar version of the smoothing function in utility/smoothing.h
-            areas_below_masses_[i] =
-                ftype(0.5) * (left_lengths[i] + right_lengths[i]) * softplus(-interpenetration, epsilon_smooth_);
-            smoothed_is_opened_[i] = (ftype(1) - std::tanh(interpenetration / epsilon_smooth_)) / 2;
+            // areas_below_masses_[i] =
+            //     ftype(0.5) * (left_lengths[i] + right_lengths[i]) * softplus(-interpenetration, epsilon_smooth_);
+            areas_below_masses_[i] = ftype(0.5) * (left_lengths[i] + right_lengths[i]) *
+                                     (-interpenetration + sqrt(interpenetration_2_epsilon_2)) / 2;
+            // smoothed_is_opened_[i] =
+            //     interpenetration < 0; // (ftype(1) - std::tanh(interpenetration / epsilon_smooth_)) / 2;
+            smoothed_is_opened_[i] = 0.5 * (-interpenetration / (sqrt(interpenetration_2_epsilon_2)) + 1);
 
             masses_interpenetrations_[i] = (interpenetration > 0) ? interpenetration : ftype(0);
         }
@@ -281,9 +285,6 @@ public:
         if (recompute_intermediary) {
             FillIntermediary(state_q);
         }
-        if (out.size() != static_cast<std::size_t>(N)) {
-            out.assign(N, ftype(0));
-        }
 
         // Left fold
         ComputeElongations(state_q, 0);
@@ -302,17 +303,11 @@ public:
 
     void KOp(const state_type& state_q, state_type& out)
     {
-        if (out.size() != static_cast<std::size_t>(N)) {
-            out.assign(N, ftype(0));
-        }
         BlockMatVec(stiffness_matrix_left_, state_q, out, 0);
         BlockMatVec(stiffness_matrix_right_, state_q, out, half_N);
     };
     void ROp(const state_type& state_p, state_type& out)
     {
-        if (out.size() != static_cast<std::size_t>(N)) {
-            out.assign(N, ftype(0));
-        }
         BlockMatVec(dissipation_matrix_left_, state_p, out, 0);
         BlockMatVec(dissipation_matrix_right_, state_p, out, half_N);
     };
