@@ -52,7 +52,7 @@ private:
     ftype noise_ratio_{0};
     ftype rho0_{1.2}, c0_{340}, kt_{1.3};
     // Contact parameters
-    ftype contact_stiffness_{15}, alpha_contact_stiffness_{2};
+    ftype contact_stiffness_{15};
 
     // Smoothing at channel closure
     ftype epsilon_smooth_{1e-5};
@@ -212,8 +212,8 @@ public:
             masses_interpenetrations_[i] = (interpenetration > 0) ? interpenetration : ftype(0);
         }
 
-        inter_0_pow_alpha_ = std::pow(masses_interpenetrations_[0], alpha_contact_stiffness_);
-        inter_1_pow_alpha_ = std::pow(masses_interpenetrations_[1], alpha_contact_stiffness_);
+        inter_0_pow_alpha_ = masses_interpenetrations_[0] * masses_interpenetrations_[0];
+        inter_1_pow_alpha_ = masses_interpenetrations_[1] * masses_interpenetrations_[1];
         inter_0_pow_alpha_1_ = masses_interpenetrations_[0] * inter_0_pow_alpha_;
         inter_1_pow_alpha_1_ = masses_interpenetrations_[1] * inter_1_pow_alpha_;
     };
@@ -271,7 +271,7 @@ public:
         Enl += FoldEnl(right_vf_->stiffnesses(), right_vf_->eta_stiffness());
 
         // Contact
-        Enl += contact_stiffness_ * (inter_0_pow_alpha_1_ + inter_1_pow_alpha_1_) / (alpha_contact_stiffness_ + 1);
+        Enl += contact_stiffness_ * (inter_0_pow_alpha_1_ + inter_1_pow_alpha_1_) / 3;
 
         return Enl;
     };
@@ -382,10 +382,6 @@ public:
     {
         contact_stiffness_ = std::clamp(contact_stiffness, ftype(0), ftype(1e3));
     }
-    void set_alpha_contact_stiffness(const ftype& alpha_contact_stiffness)
-    {
-        alpha_contact_stiffness_ = std::clamp(alpha_contact_stiffness, ftype(1), ftype(5));
-    }
 
     void set_muscles_activation(const ftype& ct_activity,
                                 const ftype& ta_activity,
@@ -457,15 +453,6 @@ public:
     }
 
     inline ftype get_contact_stiffness() { return contact_stiffness_; }
-    inline ftype get_alpha_contact_stiffness() { return alpha_contact_stiffness_; }
-    // inline ftype get_xi(FoldIdentifier fold_id = kBoth)
-    // {
-    //     if (fold_id == kRight) {
-    //         return right_vf_.xi_;
-    //     } else {
-    //         return left_vf_.xi_;
-    //     }
-    // }
 
     inline ftype get_c0() { return c0_; }
     inline ftype get_rho0() { return rho0_; }
