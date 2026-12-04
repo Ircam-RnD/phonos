@@ -123,6 +123,7 @@ private:
     {
         for (int i = 0; i < half_N; ++i) {
             ftype sum = 0;
+#pragma omp simd reduction(+ : sum)
             for (int j = 0; j < half_N; ++j) {
                 sum += M[i][j] * x[offset + j];
             }
