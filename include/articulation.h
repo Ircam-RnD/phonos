@@ -1,11 +1,13 @@
 #pragma once
 
-#include "vowels.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <utility>
 #include <vector>
+
+#include "consonants.h"
+#include "vowels.h"
 
 namespace phonos {
 
@@ -18,6 +20,9 @@ public:
 
 private:
     ReducedSet reduced_set_;
+
+    consonants::Constriction constriction_;
+    float constriction_strength_ = 0.0f;
 
 public:
     Articulation(vowels::Vowel const& v = vowels::a) { SetFromVowel(v); };
@@ -172,10 +177,22 @@ public:
             } else {
                 out[i] = reduced_set_.areas[5];
             }
+            out[i] = consonants::applyConstriction(out[i],
+                                                   evaluation_positions[i] / evaluation_positions[size - 1],
+                                                   constriction_,
+                                                   constriction_strength_);
             // Bound the area
-            out[i] = std::max(T(1e-8), out[i]);
+            out[i] = std::max(T(1e-10), out[i]);
         }
     };
+
+    void SetConsonant(consonants::Consonant const& c, float strength = 1.0f)
+    {
+        constriction_ = c.constriction;
+        constriction_strength_ = strength;
+    }
+    void SetConstrictionStrength(float s) { constriction_strength_ = s; }
+    void ClearConsonant() { constriction_strength_ = 0.0f; }
 
     void setFromReducedSet(ReducedSet reduced_set) { reduced_set_ = reduced_set; }
 

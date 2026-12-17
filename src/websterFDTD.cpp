@@ -112,6 +112,7 @@ void WebsterFDTD<ftype, kMaxN>::SetTargetGeometryFromArticulation(Articulation a
     articulation.getAreas(x_primal_.data(), S_target_.data(), N_);
     if (!time_varying_geometry_ or force_direct) {
         S_direct_.head(N_) = S_target_.head(N_);
+        S_direct_last_.head(N_) = S_direct_.head(N_);
         ComputeDiscreteGeometry();
         UpdateRadiationParameters();
         UpdateCoefficients();
