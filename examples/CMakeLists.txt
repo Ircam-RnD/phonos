@@ -25,6 +25,7 @@ if(PHONOS_USE_HDF5)
         voice_read_write_example
         voice_read_write_chirp_example
         webster_fdtd_read_write_example
+        voice_phoneme_sequence_example
     )
 endif()
 

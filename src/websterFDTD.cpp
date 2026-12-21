@@ -197,9 +197,12 @@ void WebsterFDTD<ftype, kMaxN>::UpdateCoefficients()
     G_ = rho0_ / (h_ * Sp(0));       // Glottis boudary
 
     // Dissipations
-    R_vec_.head(N_ - 1) = h_ / rho0_ * Sd *
+    R_vec_.head(N_ - 1) = 1 / (h_ * rho0_) * Sd *
                           (R_boundary_losses_ * (A_ref_diss_ / Sd) * sqrt(boundary_loss_freq))
                               .max(R_viscous_losses_ * (A_ref_diss_ / Sd).pow(alpha_viscous_losses_));
+
+    R_vec_.head(N_ - 1) += 1 / (h_ * rho0_) * Sd * vel_now_ac().head(N_ - 1).max(0) *
+                           (rho0_ / 2 * (1 / (Sp.tail(N_ - 1)) - 1 / (Sp.head(N_ - 1))).max(0)); // Viscous losses
 }
 
 template<typename ftype, int kMaxN>
